@@ -1,17 +1,29 @@
 /**
- * Server addresses. Primary domain stays https://www.funprinting.store with automatic
- * fallback to https://funprintingstore.vercel.app and https://fun-printing.vercel.app
- * if the primary host is unreachable. Override for staging or local development:
+ * Server addresses. Defaults to https://funprintingstore.vercel.app while
+ * https://funprinting.store is inactive/parked, with automatic failover across
+ * https://fun-printing.vercel.app and https://www.funprinting.store.
+ * Override for staging or local development:
  *   FP_WEB_URL=http://localhost:3000 FP_WSS_URL=http://localhost:8080 npm start
  */
 
 const DEFAULT_WEB_URLS = [
-  'https://www.funprinting.store',
   'https://funprintingstore.vercel.app',
   'https://fun-printing.vercel.app',
+  'https://www.funprinting.store',
 ];
 
 const GATEWAY_DOWN_STATUSES = new Set([521, 522, 523, 525, 526, 530]);
+
+function isJsonResponse(res) {
+  const ct = res.headers?.get?.('content-type') || '';
+  return ct.toLowerCase().includes('application/json');
+}
+
+function isWrongHostResponse(res) {
+  if (GATEWAY_DOWN_STATUSES.has(res.status)) return true;
+  if (!isJsonResponse(res) && (res.status === 404 || res.status >= 500)) return true;
+  return false;
+}
 
 function trimSlash(url) {
   return String(url).trim().replace(/\/+$/, '');
@@ -47,8 +59,9 @@ function orderedCandidates() {
 }
 
 /**
- * Fetches `path` against the active web URL, failing over across WEB_URLS only on
- * network/timeout or Cloudflare origin-down (521-530) errors.
+ * Fetches `path` against the active web URL, failing over across WEB_URLS on
+ * network/timeout errors, Cloudflare 52x down responses, or non-JSON 404/5xx
+ * parked-domain responses.
  */
 async function fetchWeb(path, { timeoutMs = 20_000, fetchImpl = globalThis.fetch, ...init } = {}) {
   const candidates = orderedCandidates();
@@ -61,7 +74,7 @@ async function fetchWeb(path, { timeoutMs = 20_000, fetchImpl = globalThis.fetch
         ...init,
         signal: init.signal || AbortSignal.timeout(timeoutMs),
       });
-      if (GATEWAY_DOWN_STATUSES.has(res.status) && i < candidates.length - 1) {
+      if (isWrongHostResponse(res) && i < candidates.length - 1) {
         lastRes = res;
         continue;
       }
@@ -76,7 +89,7 @@ async function fetchWeb(path, { timeoutMs = 20_000, fetchImpl = globalThis.fetch
   throw lastErr;
 }
 
-/** Probes WEB_URLS so browser-based flows (like PKCE sign-in) open a reachable host. */
+/** Probes WEB_URLS so browser-based flows (like PKCE sign-in) open a reachable JSON-backed host. */
 async function resolveReachableWebUrl(timeoutMs = 4_000, fetchImpl = globalThis.fetch) {
   const candidates = orderedCandidates();
   for (const base of candidates) {
@@ -85,7 +98,7 @@ async function resolveReachableWebUrl(timeoutMs = 4_000, fetchImpl = globalThis.
         method: 'GET',
         signal: AbortSignal.timeout(timeoutMs),
       });
-      if (!GATEWAY_DOWN_STATUSES.has(res.status)) {
+      if (res.ok && isJsonResponse(res)) {
         activeWebUrl = base;
         return base;
       }
