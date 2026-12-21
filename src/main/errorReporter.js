@@ -8,7 +8,7 @@
 
 const os = require('os');
 const { app } = require('electron');
-const { WEB_URL } = require('./config');
+const { fetchWeb } = require('./config');
 
 const recent = new Map(); // message -> last sent at
 let sentThisHour = 0;
@@ -55,11 +55,11 @@ function reportError(error, { level = 'error', context } = {}) {
       platform: `${process.platform}-${os.release()}`.slice(0, 50),
       context,
     };
-    fetch(`${WEB_URL}/api/errors`, {
+    fetchWeb('/api/errors', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json', ...(token ? { Authorization: `Bearer ${token}` } : {}) },
       body: JSON.stringify(body),
-      signal: AbortSignal.timeout(10_000),
+      timeoutMs: 10_000,
     }).catch(() => undefined);
   } catch {
     // never let reporting break the app

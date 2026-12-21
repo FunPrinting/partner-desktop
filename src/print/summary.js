@@ -4,7 +4,7 @@ const { PDFDocument, StandardFonts, rgb } = require('pdf-lib');
 const QRCode = require('qrcode');
 const { SIZES } = require('./pdf');
 
-const WEB_URL = process.env.FP_WEB_URL || 'https://www.funprinting.store';
+const { getActiveWebUrl } = require('../main/config');
 
 const latin1 = (s) => String(s ?? '').replace(/[^\x20-\x7e\xa0-\xff]/g, '?');
 const colourText = { bw: 'Black & White', color: 'Colour', mixed: 'Mixed Colour' };
@@ -91,7 +91,7 @@ async function renderSummary(job, order = {}) {
   const qrY = H - M - qrSize + 10;
 
   try {
-    const qr = QRCode.create(`${WEB_URL}/orders/${encodeURIComponent(job.orderId)}?scan=qr`, { errorCorrectionLevel: 'M' });
+    const qr = QRCode.create(`${getActiveWebUrl()}/orders/${encodeURIComponent(job.orderId)}?scan=qr`, { errorCorrectionLevel: 'M' });
     const count = qr.modules.size;
     const cell = qrSize / count;
     for (let r = 0; r < count; r++) {

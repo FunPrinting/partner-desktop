@@ -13,7 +13,13 @@ const http = require('http');
 const os = require('os');
 const { EventEmitter } = require('events');
 const { app, shell } = require('electron');
-const { WEB_URL, CALLBACK_HOST, CALLBACK_PORT, CALLBACK_URL } = require('./config');
+const {
+  CALLBACK_HOST,
+  CALLBACK_PORT,
+  CALLBACK_URL,
+  fetchWeb,
+  resolveReachableWebUrl,
+} = require('./config');
 const tokenStore = require('./tokenStore');
 
 const REFRESH_MARGIN_MS = 60_000;
@@ -68,11 +74,11 @@ function fromTokenResponse(data) {
 }
 
 async function postToken(body) {
-  const res = await fetch(`${WEB_URL}/api/partner/device-auth/token`, {
+  const res = await fetchWeb('/api/partner/device-auth/token', {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify(body),
-    signal: AbortSignal.timeout(REQUEST_TIMEOUT_MS),
+    timeoutMs: REQUEST_TIMEOUT_MS,
   });
   const data = await res.json().catch(() => ({}));
   return { res, data };
@@ -179,12 +185,15 @@ function signIn() {
     server.listen(CALLBACK_PORT, CALLBACK_HOST, () => {
       const timer = setTimeout(() => cancelPendingSignIn('Sign-in timed out. Please try again.'), SIGN_IN_TIMEOUT_MS);
       pendingSignIn = { server, timer, reject };
-      const target = new URL(`${WEB_URL}/partner/desktop-auth`);
-      target.searchParams.set('callback', CALLBACK_URL);
-      target.searchParams.set('state', state);
-      target.searchParams.set('code_challenge', challenge);
-      target.searchParams.set('code_challenge_method', 'S256');
-      shell.openExternal(target.toString());
+      resolveReachableWebUrl().then((webBase) => {
+        if (!pendingSignIn) return;
+        const target = new URL(`${webBase}/partner/desktop-auth`);
+        target.searchParams.set('callback', CALLBACK_URL);
+        target.searchParams.set('state', state);
+        target.searchParams.set('code_challenge', challenge);
+        target.searchParams.set('code_challenge_method', 'S256');
+        shell.openExternal(target.toString());
+      });
     });
   });
 }
@@ -247,7 +256,7 @@ async function getAccessToken() {
  */
 async function apiFetch(path, { method = 'GET', body, timeoutMs = REQUEST_TIMEOUT_MS } = {}) {
   const send = async (token) => {
-    const res = await fetch(`${WEB_URL}${path}`, {
+    const res = await fetchWeb(path, {
       method,
       headers: {
         Authorization: `Bearer ${token}`,
@@ -256,7 +265,7 @@ async function apiFetch(path, { method = 'GET', body, timeoutMs = REQUEST_TIMEOU
         ...(body !== undefined ? { 'Content-Type': 'application/json' } : {}),
       },
       body: body !== undefined ? JSON.stringify(body) : undefined,
-      signal: AbortSignal.timeout(timeoutMs),
+      timeoutMs,
     });
     const data = await res.json().catch(() => ({}));
     return { ok: res.ok, status: res.status, data };

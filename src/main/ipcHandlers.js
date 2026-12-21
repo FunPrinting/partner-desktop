@@ -190,7 +190,7 @@ function registerIpcHandlers(getMainWindow, { onSignedIn, printService }) {
 
   on('check-updates', () => checkForUpdates(getMainWindow));
   handle('app:version', () => require('electron').app.getVersion());
-  on('open-dashboard', () => require('electron').shell.openExternal(`${require('./config').WEB_URL}/partner/dashboard`));
+  on('open-dashboard', () => require('electron').shell.openExternal(`${require('./config').getActiveWebUrl()}/partner/dashboard`));
 
   on('report-error', (report) => {
     if (!report || typeof report.message !== 'string') return;
