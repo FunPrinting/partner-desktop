@@ -182,23 +182,25 @@ function partnerShare(order) {
  */
 async function moveOrder(order, status) {
   let code;
-  let cashCollected = false;
   if (status === 'delivered' && fulfilmentOf(order) === 'shop') {
     code = await ask({ title: `Delivered order ${order.orderId}?`, message: 'Ask the customer for the 4-digit delivery code shown in their order.', ok: 'Confirm delivery', input: { label: 'Delivery code', placeholder: '0000' } });
     if (code === null) return null;
     code = code.replace(/\D/g, '');
   }
+  // Cash on Pickup: only the shop can confirm the cash (the customer's QR scan does not
+  // settle it), through the partner COD endpoint, which also completes the pickup.
   if (status === 'completed' && order?.paymentMethod === 'cod' && order?.paymentStatus !== 'completed') {
+    const cash = Math.round(order.pricing?.total ?? order.amount ?? 0);
     const confirmed = await ask({
-      title: `Confirm cash payment for ${order.orderId}`,
-      message: `Ask the customer to scan the Order Summary QR slip to auto-complete, or confirm you collected ₹${Math.round(order.amount || 0)} cash at the counter.`,
-      ok: `Cash ₹${Math.round(order.amount || 0)} received`,
+      title: `Cash received for ${order.orderId}?`,
+      message: `Only your shop can confirm cash: scanning the order slip QR does not mark it paid. Confirm once you have received ₹${cash} at the counter.`,
+      ok: `Cash ₹${cash} received`,
     });
     if (!confirmed) return null;
-    cashCollected = true;
+    return codActionFor(order, 'mark_collected');
   }
   for (;;) {
-    const result = await window.electronAPI.updateOrderStatus(order.orderId, status, code, cashCollected);
+    const result = await window.electronAPI.updateOrderStatus(order.orderId, status, code);
     if (result.ok) {
       toast(`Order ${order.orderId}: ${ORDER_STATUS_LABEL[status] || status}.`);
       return result.data.order || { ...order, status };

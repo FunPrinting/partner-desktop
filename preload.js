@@ -19,10 +19,10 @@ contextBridge.exposeInMainWorld('electronAPI', {
   // Partner web API (/api/partner/... & /api/chat/...); resolves { ok, status, data }
   api: (method, path, body) => ipcRenderer.invoke('api:request', { method, path, body }),
   // code: the customer's 4-digit delivery code, needed when the shop delivers itself
-  updateOrderStatus: (orderId, status, code, cashCollected) => {
+  // Cash on Pickup is settled with the partner COD endpoint (action mark_collected), not here.
+  updateOrderStatus: (orderId, status, code) => {
     const body = { status };
     if (code !== undefined) body.code = code;
-    if (cashCollected) body.cashCollected = true;
     return ipcRenderer.invoke('api:request', { method: 'PATCH', path: `/api/partner/orders/${encodeURIComponent(orderId)}`, body });
   },
   bookCourier: (orderId) =>

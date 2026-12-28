@@ -22,10 +22,10 @@ Server side: FunPrinting-Web `docs/PRINT_JOBS.md` and `docs/PARTNER_AUTH.md`.
 
 | Page | Purpose |
 |---|---|
-| **Jobs** | Printing on this computer (with progress), orders to accept (Accept / Decline with an optional reason), waiting jobs, jobs on other devices. Pause / resume and refresh. The sidebar shows how many orders need your OK. |
-| **Orders** | Every order with Open / Done / All, search by order, file or customer, "Move to…" status changes. Click an order to open its window (summary, customer, preview, status buttons, download, Print again here). Works offline from the last saved list. |
-| **Shop** | Earnings, taking orders, acceptance mode, business details, prices, phone numbers, map location (search, my location, drag the pin), delivery points. |
-| **Settings** | Account and sign-out, printer, options below, updates, developer mode (adds a Logs page), clear app data. |
+| **Jobs** | Printing on this computer (with progress), orders to accept (Accept / Decline with an optional reason), waiting jobs, jobs on other devices, each with its shop name. Failed jobs and jobs that need attention show the last error and how often they failed, with **Retry**, **Cancel & refund** (a reason is required; online payments are refunded automatically, Cash on Pickup orders are just cancelled) and **Mark handled**. Pause / resume and refresh. The sidebar shows how many orders need your OK. |
+| **Orders** | Every order with Open / Done / All, search by order, file or customer, "Move to…" status changes. Click an order to open its window (summary, customer, preview, status buttons, download, the print job's tools, and **Print again** for printed orders). Print again asks the server to reprint (`reprint` job action): it is logged, counted ("Printed again 2 times") and printed by a shop computer through the normal job flow. Only when the server can't be reached does the app offer to print on this computer, and it says that reprint is not logged. Cash on Pickup: only the shop confirms the cash (**Collected** → "Cash received", `POST /api/partner/orders/{id}/cod` with `mark_collected`); the customer scanning the slip QR does not mark it paid. Works offline from the last saved list. |
+| **Shop** | Earnings, your shops with their code and a **QR poster** (A4 / A5 PDF, downloaded through the signed-in session and opened in the system PDF viewer), taking orders, acceptance mode, business details, prices, phone numbers, map location (search, my location, drag the pin), delivery points. |
+| **Settings** | Account and sign-out, **This computer is at** (the shop this computer prints for, saved on the server with `PATCH /api/partner/devices/self`; with several shops and none chosen, orders from all shops print here), printer, options below, updates, developer mode (adds a Logs page), clear app data. |
 
 Keyboard: Ctrl/⌘ + 1–4 switch pages.
 
@@ -72,6 +72,8 @@ Same design tokens as the mobile app: neutral surfaces, brand indigo on content 
 | `src/main/config.js` | Server addresses |
 | `src/main/prefs.js`, `tray.js` | Options; optional tray icon |
 | `src/main/session.js`, `tokenStore.js` | Sign-in, refresh, API calls, token storage |
+| `src/main/partnerApi.js` | Job actions (retry, reprint, cancel, mark handled), shops, this computer's shop, QR poster download |
+| `src/main/selfTest.js`, `codeSignInfo.js` | `--self-test` report, including how the macOS app is code-signed |
 | `src/main/connection.js` | Socket to the relay (change notifications only) |
 | `src/main/jobSync.js` | Job API → print runner, reports, heartbeats |
 | `src/main/ipcHandlers.js`, `preload.js` | IPC; the window calls the partner API through the main process |
