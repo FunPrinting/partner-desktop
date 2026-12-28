@@ -110,6 +110,23 @@ function lpError(stderr, printer) {
   return new PrintError(`Printing failed: ${s || 'lp exited with an error'}`, CODES.DRIVER_FAILED, s);
 }
 
+const WAKE_RETRY_DELAYS_MS = [300, 700, 1500];
+const refused = (err) => {
+  const code = err && (err.code || (err.errors && err.errors[0] && err.errors[0].code));
+  return code === 'ECONNREFUSED' || code === 'ENOENT';
+};
+/** Runs `fn`, retrying a refused connection while CUPS starts (about 2.5 s in total). */
+async function withWakeRetry(fn, delays = WAKE_RETRY_DELAYS_MS, sleep = (ms) => new Promise((r) => setTimeout(r, ms))) {
+  for (let i = 0; ; i++) {
+    try {
+      return await fn();
+    } catch (err) {
+      if (!refused(err) || i >= delays.length) throw err;
+      await sleep(delays[i]);
+    }
+  }
+}
+
 function createCupsEngine({ ipp = defaultIpp, run = defaultRun, ippOptions = {}, lpPath = 'lp', lpstatPath = 'lpstat', lpoptionsPath = 'lpoptions', lpadminPath = 'lpadmin', lpinfoPath = 'lpinfo', platform = process.platform, pkexecPath = 'pkexec' } = {}) {
   const capsCache = new Map(); // name -> { at, caps, ppd }
 
@@ -146,7 +163,9 @@ function createCupsEngine({ ipp = defaultIpp, run = defaultRun, ippOptions = {},
       let all;
       let def;
       try {
-        [all, def] = await Promise.all([ipp.getPrinters(ippOptions), defaultPrinter()]);
+        // macOS starts the print service on demand: the first connection can be refused
+        // while it wakes up, so try again a few times before reporting it as off
+        [all, def] = await Promise.all([withWakeRetry(() => ipp.getPrinters(ippOptions)), defaultPrinter()]);
       } catch (err) {
         const code = err.code || (err.errors && err.errors[0] && err.errors[0].code);
         if (code === 'ECONNREFUSED' || code === 'ENOENT') {
@@ -338,4 +357,5 @@ function createCupsEngine({ ipp = defaultIpp, run = defaultRun, ippOptions = {},
   };
 }
 
-module.exports = { createCupsEngine, parsePpdOptions, ppdExtras, capabilitiesFrom, printerFrom };
+module.exports = {
+  withWakeRetry, createCupsEngine, parsePpdOptions, ppdExtras, capabilitiesFrom, printerFrom };

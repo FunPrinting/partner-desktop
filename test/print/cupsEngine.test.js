@@ -141,3 +141,21 @@ test('IPP encode/decode round trip', () => {
   assert.deepEqual(res.groups[0].attrs['job-id'], [42]);
   assert.deepEqual(res.groups[0].attrs['printer-uri'], ['ipp://localhost/printers/X']);
 });
+
+test('a refused CUPS connection is retried while macOS starts the print service', async () => {
+  const { withWakeRetry } = require('../../src/print/engines/cupsEngine');
+  const refused = Object.assign(new Error('connect ECONNREFUSED'), { code: 'ECONNREFUSED' });
+  let calls = 0;
+  const waits = [];
+  const sleep = async (ms) => { waits.push(ms); };
+  const result = await withWakeRetry(async () => { calls++; if (calls < 3) throw refused; return ['EPSON']; }, [1, 2, 3], sleep);
+  assert.deepEqual(result, ['EPSON']);
+  assert.equal(calls, 3);
+  assert.deepEqual(waits, [1, 2]);
+  calls = 0;
+  await assert.rejects(withWakeRetry(async () => { calls++; throw refused; }, [1, 2], sleep), /ECONNREFUSED/);
+  assert.equal(calls, 3);
+  calls = 0;
+  await assert.rejects(withWakeRetry(async () => { calls++; throw new Error('bad reply'); }, [1, 2], sleep), /bad reply/);
+  assert.equal(calls, 1, 'other errors are not retried');
+});
