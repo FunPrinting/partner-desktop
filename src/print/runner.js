@@ -2,16 +2,26 @@
 
 const { CODES, PrintError } = require('./engine');
 const { choosePrinter } = require('./router');
+const { layoutFor } = require('./stackOrder');
+const fsp = require('node:fs/promises');
 const { prepareFile } = require('./prepare');
+const { pageCount } = require('./pdf');
 const { sendRequest } = require('./sendRequest');
 const { trackRuns } = require('./tracker');
 
 /**
- * Prints the files of one job, one file at a time, in order.
+ * Prints the files of one job, one file at a time.
  *
  * For each file: download (cached) -> cover sheet (first file only) -> choose a printer ->
- * send the runs -> follow them in the OS queue until the printer has them. Returns the printer
- * used per file, so the shop sees where each file was printed.
+ * lay the file out for that printer (src/print/stackOrder.js: reverse order, single job,
+ * sheet pairs) -> send the runs -> follow them in the OS queue until the printer has them.
+ * Returns the printer used per file, so the shop sees where each file was printed.
+ *
+ * Stack order of a whole order:
+ *  - face-down output (reverse order off): cover sheet, file 1, file 2, ... in order.
+ *  - face-up output (reverse order on, decided by the printer the first file goes to): the
+ *    whole order is one stack sent backwards: last file first, each file last page first, and
+ *    the first file last with the cover sheet after it, so the cover ends on top.
  *
  * Failures:
  *  - printer problem (offline, out of paper, driver error): try another capable printer;
@@ -62,14 +72,26 @@ function createRunner({ engine, registry, cache, renderSummary, workDir, onStatu
         summary = undefined; // the order prints without a cover sheet rather than not at all
       }
     }
-    const currentPrefs = typeof cfg.getPrefs === 'function' ? cfg.getPrefs() : (cfg.prefs || {});
-    const cohesive = Boolean(currentPrefs.cohesiveJobs);
-    const reverseOrder = Boolean(currentPrefs.lifoStackOrder);
-    const scaling = currentPrefs.pageScaling || 'fit';
-    const prepared = await prepareFile({ file, cachedPath, workDir, name: `${ctx.jobId}-${ctx.index}`, summary, cohesive, reverseOrder, scaling }).catch((err) => {
+    // A file that can't be read fails at once, before waiting for a printer
+    await fsp.readFile(cachedPath).then(pageCount).catch((err) => {
       throw new PrintError(`The PDF could not be read: ${err.message}`, CODES.FILE_UNREADABLE);
     });
-
+    const scaling = (typeof cfg.getPrefs === 'function' ? cfg.getPrefs() : cfg.prefs || {}).pageScaling || 'fit';
+    // Laid out per printer (page order depends on its tray); reused while the layout is the same
+    let prepared = null;
+    let preparedKey = null;
+    const prepareFor = async (target) => {
+      const layout = layoutFor(file, target);
+      const key = JSON.stringify(layout);
+      if (prepared && preparedKey === key) return prepared;
+      if (prepared) await prepared.cleanup();
+      prepared = null;
+      prepared = await prepareFile({ file, cachedPath, workDir, name: `${ctx.jobId}-${ctx.index}`, summary, scaling, ...layout }).catch((err) => {
+        throw new PrintError(`The PDF could not be read: ${err.message}`, CODES.FILE_UNREADABLE);
+      });
+      preparedKey = key;
+      return prepared;
+    };
     try {
       const waitStart = now();
       const excluded = [];
@@ -87,12 +109,13 @@ function createRunner({ engine, registry, cache, renderSummary, workDir, onStatu
           continue;
         }
         const target = choice.printer;
+        const laidOut = await prepareFor(target);
         try {
           say(ctx, 'printing', undefined, { printer: target.name });
           const sent = await sendRequest(engine, {
             printer: target.name,
-            sourcePath: prepared.sourcePath,
-            request: prepared.request,
+            sourcePath: laidOut.sourcePath,
+            request: laidOut.request,
             scaling,
             title: `${ctx.job.orderId} ${ctx.job.deliveryNumber || ''}`.trim()
           });
@@ -121,7 +144,7 @@ function createRunner({ engine, registry, cache, renderSummary, workDir, onStatu
         }
       }
     } finally {
-      await prepared.cleanup();
+      if (prepared) await prepared.cleanup();
     }
   }
 
@@ -132,8 +155,9 @@ function createRunner({ engine, registry, cache, renderSummary, workDir, onStatu
    */
   async function runJob(job, { order, done = [], coverSheet = false, onFile = () => {} } = {}) {
     cancelled.delete(job.jobId);
-    for (let index = 0; index < job.files.length; index++) {
-      if (done.includes(index)) continue;
+    const indices = job.files.map((_, i) => i).filter((i) => !done.includes(i));
+    if (await stacksFaceUp(job, indices)) indices.reverse();
+    for (const index of indices) {
       const file = job.files[index];
       const ctx = { job, order, jobId: job.jobId, index, fileName: file.name, coverSheet: coverSheet && index === firstUndone(job, done) };
       let result;
@@ -149,6 +173,20 @@ function createRunner({ engine, registry, cache, renderSummary, workDir, onStatu
     }
   }
 
+  /**
+   * Is the order sent as one backwards stack? Decided by the printer the first remaining file
+   * would go to now (if none is ready: assuming every enabled printer is on). Files that end up on another printer
+   * still get that printer's page order.
+   */
+  async function stacksFaceUp(job, indices) {
+    if (indices.length < 2) return false;
+    await registry.refresh().catch(() => undefined);
+    const printers = registry.snapshot().printers;
+    const lead = job.files[indices[0]];
+    const choice = choosePrinter(lead, printers);
+    const printer = choice.printer || choosePrinter(lead, printers.map((p) => ({ ...p, status: { ...p.status, online: true } }))).printer;
+    return Boolean(printer && layoutFor(lead, printer).reverseOrder);
+  }
   // The cover sheet goes on the first file of the order, once (not again when a job resumes)
   const firstUndone = (job, done) => (done.length ? -1 : 0);
 

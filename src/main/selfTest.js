@@ -9,8 +9,16 @@
 const os = require('node:os');
 const path = require('node:path');
 
+const APP_ID = 'com.funprinting.partner'; // electron-builder.cjs appId
+
 async function runSelfTest(app) {
   const report = { ok: false, platform: process.platform, arch: process.arch, version: app.getVersion(), packaged: app.isPackaged };
+  // macOS: how this app is code-signed (Local Network permission depends on it)
+  if (process.platform === 'darwin') {
+    const { readCodeSign, describeCodeSign } = require('./codeSignInfo');
+    report.codeSign = await readCodeSign().catch((err) => ({ error: err.message }));
+    process.stderr.write(`${describeCodeSign(report.codeSign, APP_ID)}\n`);
+  }
   try {
     const { createEngine } = require('../print/service');
     const engine = createEngine();

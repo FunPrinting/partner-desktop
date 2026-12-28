@@ -1,0 +1,12 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+  <dict>
+    <!-- V8 (Electron's JavaScript engine) compiles code at run time; the hardened runtime
+         blocks that without this. Nothing else is needed: the network.client / network.server
+         entitlements only apply to App Sandbox apps, and this app is not sandboxed. Local
+         Network access comes from NSLocalNetworkUsageDescription + a proper signature. -->
+    <key>com.apple.security.cs.allow-jit</key>
+    <true/>
+  </dict>
+</plist>

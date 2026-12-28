@@ -2,10 +2,10 @@
 <html lang="en">
 <head>
   <meta charset="UTF-8">
-  <meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data: https://*.tile.openstreetmap.org; connect-src https://nominatim.openstreetmap.org https://ipwho.is">
+  <meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data: https://tiles.openfreemap.org; connect-src https://tiles.openfreemap.org https://ipwho.is; worker-src 'self'">
   <meta name="viewport" content="width=device-width, initial-scale=1.0">
   <title>FunPrinting Partner</title>
-  <link rel="stylesheet" href="node_modules/leaflet/dist/leaflet.css">
+  <link rel="stylesheet" href="node_modules/maplibre-gl/dist/maplibre-gl.css">
   <link rel="stylesheet" href="src/ui/styles.css">
 </head>
 <body>
@@ -193,6 +193,11 @@
             </div>
           </div>
 
+          <div class="section hidden" id="shop-qr-section">
+            <div class="section-head"><span class="section-title">Shops and QR posters</span></div>
+            <div class="card" id="shop-qr-list" aria-label="Your shops"></div>
+            <div class="section-foot">Put the poster up at the counter: customers scan it to order from that shop. The PDF opens in your PDF viewer, ready to print.</div>
+          </div>
           <form id="shop-form" class="content" style="gap:24px" autocomplete="off">
             <div class="section">
               <div class="section-head"><span class="section-title">Orders</span></div>
@@ -656,13 +661,21 @@
             <div class="section">
               <div class="section-head"><span class="section-title">Location</span>
                 <div class="actions">
-                  <input type="text" id="map-search" class="input input-sm" style="width:200px" placeholder="Search a place" aria-label="Search a place">
+                  <input type="text" id="map-search" class="input input-sm" style="width:200px" placeholder="Search a place, press Enter" aria-label="Search a place (press Enter)">
                   <button type="button" id="map-search-btn" class="btn btn-plain">Search</button>
                   <button type="button" id="locate-me-btn" class="btn btn-plain"><svg class="icon icon-sm"><use href="#i-pin"/></svg>My location</button>
                 </div>
               </div>
               <div class="card card-pad">
-                <div id="shop-map" class="map"></div>
+                <div id="shop-map" class="map" aria-label="Map of your shop's location"></div>
+                <div id="map-address-offer" class="map-offer hidden" role="status">
+                  <span id="map-address-text"></span>
+                  <span class="map-offer-actions">
+                    <button type="button" id="map-address-fill" class="btn btn-sm">Fill empty address fields</button>
+                    <button type="button" id="map-address-dismiss" class="btn btn-plain btn-sm">Not now</button>
+                  </span>
+                  <span class="map-offer-credit">Address search by OpenStreetMap</span>
+                </div>
                 <div class="grid-2">
                   <div class="field"><label for="set-lat">Latitude</label><input class="input" type="number" step="any" id="set-lat"></div>
                   <div class="field"><label for="set-lng">Longitude</label><input class="input" type="number" step="any" id="set-lng"></div>
@@ -680,7 +693,7 @@
             <div class="section">
               <div class="section-head"><span class="section-title">Cash on Pickup (COD)</span></div>
               <div class="card card-pad" style="gap:12px">
-                <div class="row" style="padding:0"><div class="row-main"><div class="row-title">Accept Cash on Pickup</div><div class="row-sub">Online payments use Razorpay. COD requires your approval in Messages before printing &amp; summary QR verification on pickup.</div></div><label class="switch"><input type="checkbox" id="set-cod-enabled"><span></span></label></div>
+                <div class="row" style="padding:0"><div class="row-main"><div class="row-title">Accept Cash on Pickup</div><div class="row-sub">Online payments use Razorpay. COD requires your approval in Messages before printing. At pickup, only your shop can confirm the cash was received: the customer scanning the order slip QR does not mark it paid.</div></div><label class="switch"><input type="checkbox" id="set-cod-enabled"><span></span></label></div>
                 <div id="cod-body" class="content" style="gap:12px">
                   <div class="row" style="padding:0"><div class="row-main"><div class="row-title">Allow COD at external pickup points</div><div class="row-sub">Keep off to restrict COD to your main shop counter.</div></div><label class="switch"><input type="checkbox" id="set-cod-allow-points"><span></span></label></div>
                   <div class="grid-2">
@@ -722,6 +735,14 @@
             </div>
           </div>
 
+          <div class="section hidden" id="device-shop-section">
+            <div class="section-head"><span class="section-title">This computer</span></div>
+            <div class="card">
+              <div class="row"><svg class="icon"><use href="#i-store"/></svg><div class="row-main"><div class="row-title"><label for="device-shop-select">This computer is at</label></div><div class="row-sub" id="device-shop-sub">Orders for this shop print here.</div></div>
+                <select class="select" style="width:auto;max-width:260px" id="device-shop-select"></select></div>
+            </div>
+            <div class="section-foot hidden" id="device-shop-hint"></div>
+          </div>
           <div class="section">
             <div class="section-head"><span class="section-title">Printers</span><button class="btn btn-plain" id="refresh-printers-btn"><svg class="icon icon-sm"><use href="#i-refresh"/></svg>Refresh</button></div>
             <div class="card" id="printers-list" aria-label="Printers"></div>
@@ -737,8 +758,6 @@
             <div class="section-head"><span class="section-title">Printing</span></div>
             <div class="card">
               <div class="row"><div class="row-main"><div class="row-title">Print an order summary sheet</div><div class="row-sub">On top of multi-page orders, with the customer's name and order details</div></div><label class="switch"><input type="checkbox" data-pref="printSummarySheet" aria-label="Print an order summary sheet"><span></span></label></div>
-              <div class="row"><div class="row-main"><div class="row-title">One cohesive print job for inkjets</div><div class="row-sub">Prints mixed-color documents in one continuous run without stopping or spitting pages</div></div><label class="switch"><input type="checkbox" data-pref="cohesiveJobs" aria-label="One cohesive print job for inkjets"><span></span></label></div>
-              <div class="row"><div class="row-main"><div class="row-title">LIFO stack order (Page N to 1) for face-up trays</div><div class="row-sub">Prints back-to-front so Page 1 and the summary sheet finish on top (Epson L3250)</div></div><label class="switch"><input type="checkbox" data-pref="lifoStackOrder" aria-label="LIFO stack order for face-up trays"><span></span></label></div>
               <div class="row"><div class="row-main"><div class="row-title">Page scaling</div><div class="row-sub">Fit Printable (Safe) keeps 3mm hardware margins; 100% Actual Size keeps blueprint scale</div></div>
                 <select class="select" style="width:auto" data-pref-select="pageScaling" aria-label="Page scaling">
                   <option value="fit">Fit Printable Area (Safe)</option>
@@ -797,7 +816,7 @@
   </form></dialog>
   <div class="toasts" id="toasts" aria-live="polite"></div>
 
-  <script src="node_modules/leaflet/dist/leaflet.js"></script>
+  <script src="src/ui/jobTools.js"></script>
   <script src="src/ui/util.js"></script>
   <script src="src/ui/orderCache.js"></script>
   <script src="src/ui/jobs.js"></script>

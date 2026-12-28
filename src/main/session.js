@@ -250,13 +250,10 @@ async function getAccessToken() {
   return refresh();
 }
 
-/**
- * fetch() against the web API with the partner token. On 401 refreshes once and
- * retries. Returns { ok, status, data }.
- */
-async function apiFetch(path, { method = 'GET', body, timeoutMs = REQUEST_TIMEOUT_MS } = {}) {
-  const send = async (token) => {
-    const res = await fetchWeb(path, {
+/** fetch() against the web API with the partner token; on 401 refreshes once and retries. */
+async function authedFetch(path, { method = 'GET', body, timeoutMs = REQUEST_TIMEOUT_MS } = {}) {
+  const send = (token) =>
+    fetchWeb(path, {
       method,
       headers: {
         Authorization: `Bearer ${token}`,
@@ -267,14 +264,33 @@ async function apiFetch(path, { method = 'GET', body, timeoutMs = REQUEST_TIMEOU
       body: body !== undefined ? JSON.stringify(body) : undefined,
       timeoutMs,
     });
-    const data = await res.json().catch(() => ({}));
-    return { ok: res.ok, status: res.status, data };
-  };
-  let result = await send(await getAccessToken());
-  if (result.status === 401 && session) {
-    result = await send(await refresh());
+  let res = await send(await getAccessToken());
+  if (res.status === 401 && session) {
+    await res.body?.cancel?.().catch(() => undefined);
+    res = await send(await refresh());
   }
-  return result;
+  return res;
+}
+
+/** JSON API call. Returns { ok, status, data }. */
+async function apiFetch(path, opts) {
+  const res = await authedFetch(path, opts);
+  const data = await res.json().catch(() => ({}));
+  return { ok: res.ok, status: res.status, data };
+}
+
+/**
+ * File download (e.g. a PDF). Returns { ok, status, contentType, buffer } or, when the
+ * server answers with an error, { ok: false, status, data } with its JSON error.
+ */
+async function apiFetchBuffer(path, opts) {
+  const res = await authedFetch(path, opts);
+  const contentType = res.headers?.get?.('content-type') || '';
+  if (!res.ok || contentType.toLowerCase().includes('application/json')) {
+    const data = await res.json().catch(() => ({}));
+    return { ok: false, status: res.ok ? 502 : res.status, data };
+  }
+  return { ok: true, status: res.status, contentType, buffer: Buffer.from(await res.arrayBuffer()) };
 }
 
 async function signOut() {
@@ -298,6 +314,7 @@ module.exports = {
   refresh,
   getAccessToken,
   apiFetch,
+  apiFetchBuffer,
   endSession,
   publicState,
   NotSignedInError,

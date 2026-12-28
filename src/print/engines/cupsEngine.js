@@ -62,7 +62,7 @@ function capabilitiesFrom(a) {
   const sides = a['sides-supported'] || [];
   const colourModes = a['print-color-mode-supported'] || [];
   const media = [...new Set((a['media-supported'] || []).map(PAPER_OF).filter(Boolean))];
-  return {
+  const caps = {
     color: a['color-supported']?.[0] === true || colourModes.includes('color'),
     duplex: sides.some((s) => String(s).startsWith('two-sided')),
     media,
@@ -70,6 +70,12 @@ function capabilitiesFrom(a) {
     colourModes,
     mediaKeywords: a['media-supported'] || [],
   };
+  // How the output stacks (PWG 5100.2 / 5100.3), for the reverse-order default (src/print/stackOrder.js).
+  // Only set when the printer reports it.
+  if (a['output-bin-supported']?.length) caps.outputBinSupported = a['output-bin-supported'].map(String);
+  if (a['output-bin-default']?.[0] != null) caps.outputBinDefault = String(a['output-bin-default'][0]);
+  if (a['page-delivery-default']?.[0] != null) caps.pageDeliveryDefault = String(a['page-delivery-default'][0]);
+  return caps;
 }
 
 function printerFrom(a, defaultName) {
@@ -102,6 +108,23 @@ function lpError(stderr, printer) {
   if (/not accepting/i.test(s)) return new PrintError(`Printer "${printer}" is not accepting jobs`, CODES.PRINTER_OFFLINE, s);
   if (/unable to access|no such file|unsupported document-format|document format/i.test(s)) return new PrintError('The file could not be printed (unreadable)', CODES.FILE_UNREADABLE, s);
   return new PrintError(`Printing failed: ${s || 'lp exited with an error'}`, CODES.DRIVER_FAILED, s);
+}
+
+const WAKE_RETRY_DELAYS_MS = [300, 700, 1500];
+const refused = (err) => {
+  const code = err && (err.code || (err.errors && err.errors[0] && err.errors[0].code));
+  return code === 'ECONNREFUSED' || code === 'ENOENT';
+};
+/** Runs `fn`, retrying a refused connection while CUPS starts (about 2.5 s in total). */
+async function withWakeRetry(fn, delays = WAKE_RETRY_DELAYS_MS, sleep = (ms) => new Promise((r) => setTimeout(r, ms))) {
+  for (let i = 0; ; i++) {
+    try {
+      return await fn();
+    } catch (err) {
+      if (!refused(err) || i >= delays.length) throw err;
+      await sleep(delays[i]);
+    }
+  }
 }
 
 function createCupsEngine({ ipp = defaultIpp, run = defaultRun, ippOptions = {}, lpPath = 'lp', lpstatPath = 'lpstat', lpoptionsPath = 'lpoptions', lpadminPath = 'lpadmin', lpinfoPath = 'lpinfo', platform = process.platform, pkexecPath = 'pkexec' } = {}) {
@@ -140,7 +163,9 @@ function createCupsEngine({ ipp = defaultIpp, run = defaultRun, ippOptions = {},
       let all;
       let def;
       try {
-        [all, def] = await Promise.all([ipp.getPrinters(ippOptions), defaultPrinter()]);
+        // macOS starts the print service on demand: the first connection can be refused
+        // while it wakes up, so try again a few times before reporting it as off
+        [all, def] = await Promise.all([withWakeRetry(() => ipp.getPrinters(ippOptions)), defaultPrinter()]);
       } catch (err) {
         const code = err.code || (err.errors && err.errors[0] && err.errors[0].code);
         if (code === 'ECONNREFUSED' || code === 'ENOENT') {
@@ -153,7 +178,12 @@ function createCupsEngine({ ipp = defaultIpp, run = defaultRun, ippOptions = {},
 
     async capabilities(name) {
       const { caps: c } = await caps(name, { fresh: true });
-      return { color: c.color, duplex: c.duplex, media: c.media };
+      const out = { color: c.color, duplex: c.duplex, media: c.media };
+      // Output stacking, only when the printer reports it
+      if (c.outputBinSupported) out.outputBinSupported = c.outputBinSupported;
+      if (c.outputBinDefault) out.outputBinDefault = c.outputBinDefault;
+      if (c.pageDeliveryDefault) out.pageDeliveryDefault = c.pageDeliveryDefault;
+      return out;
     },
 
     async status(name) {
@@ -327,4 +357,5 @@ function createCupsEngine({ ipp = defaultIpp, run = defaultRun, ippOptions = {},
   };
 }
 
-module.exports = { createCupsEngine, parsePpdOptions, ppdExtras, capabilitiesFrom, printerFrom };
+module.exports = {
+  withWakeRetry, createCupsEngine, parsePpdOptions, ppdExtras, capabilitiesFrom, printerFrom };

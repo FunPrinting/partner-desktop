@@ -182,23 +182,25 @@ function partnerShare(order) {
  */
 async function moveOrder(order, status) {
   let code;
-  let cashCollected = false;
   if (status === 'delivered' && fulfilmentOf(order) === 'shop') {
     code = await ask({ title: `Delivered order ${order.orderId}?`, message: 'Ask the customer for the 4-digit delivery code shown in their order.', ok: 'Confirm delivery', input: { label: 'Delivery code', placeholder: '0000' } });
     if (code === null) return null;
     code = code.replace(/\D/g, '');
   }
+  // Cash on Pickup: only the shop can confirm the cash (the customer's QR scan does not
+  // settle it), through the partner COD endpoint, which also completes the pickup.
   if (status === 'completed' && order?.paymentMethod === 'cod' && order?.paymentStatus !== 'completed') {
+    const cash = Math.round(order.pricing?.total ?? order.amount ?? 0);
     const confirmed = await ask({
-      title: `Confirm cash payment for ${order.orderId}`,
-      message: `Ask the customer to scan the Order Summary QR slip to auto-complete, or confirm you collected ₹${Math.round(order.amount || 0)} cash at the counter.`,
-      ok: `Cash ₹${Math.round(order.amount || 0)} received`,
+      title: `Cash received for ${order.orderId}?`,
+      message: `Only your shop can confirm cash: scanning the order slip QR does not mark it paid. Confirm once you have received ₹${cash} at the counter.`,
+      ok: `Cash ₹${cash} received`,
     });
     if (!confirmed) return null;
-    cashCollected = true;
+    return codActionFor(order, 'mark_collected');
   }
   for (;;) {
-    const result = await window.electronAPI.updateOrderStatus(order.orderId, status, code, cashCollected);
+    const result = await window.electronAPI.updateOrderStatus(order.orderId, status, code);
     if (result.ok) {
       toast(`Order ${order.orderId}: ${ORDER_STATUS_LABEL[status] || status}.`);
       return result.data.order || { ...order, status };
@@ -241,13 +243,37 @@ async function codActionFor(order, action, reason) {
     return null;
   }
   toast(
-    action === 'approve'
-      ? `COD #${order.orderId} approved & queued to print.`
-      : action === 'no_show'
-        ? `Order #${order.orderId} marked No-Show.`
-        : `COD request #${order.orderId} declined.`
+    {
+      approve: `COD #${order.orderId} approved & queued to print.`,
+      no_show: `Order #${order.orderId} marked No-Show.`,
+      mark_collected: `Order #${order.orderId}: cash received, order collected.`,
+    }[action] || `COD request #${order.orderId} declined.`
   );
   return result.data.order || order;
+}
+
+/** A COD no-show can be marked once the prints are ready to collect and the cash is still due (server rule). */
+function canMarkNoShow(order) {
+  return order?.paymentMethod === 'cod' && order.paymentStatus !== 'completed' && ['printed', 'ready_for_pickup'].includes(order.status);
+}
+
+/** Asks for the reason to cancel a job (3-200 characters, required). Resolves null when the user keeps the order. */
+async function askCancelReason(job, paymentMethod = job?.paymentMethod) {
+  const number = job?.deliveryNumber || job?.orderId || '';
+  let message = `${cancelExplanation(paymentMethod)} The order will not be printed.`;
+  for (;;) {
+    const reason = await ask({
+      title: `Cancel order${number ? ` #${number}` : ''}?`,
+      message,
+      ok: 'Cancel order',
+      cancel: 'Keep order',
+      danger: true,
+      input: { label: 'Reason (required)', placeholder: 'e.g. Printer broken, cannot print today' },
+    });
+    if (reason === null) return null;
+    if (reason.length >= 3) return reason.slice(0, 200);
+    message = `Type a reason of at least 3 characters. ${cancelExplanation(paymentMethod)}`;
+  }
 }
 
 /** "Front desk PC · HP LaserJet", or '' if not printed yet. */

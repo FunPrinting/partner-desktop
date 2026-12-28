@@ -19,10 +19,10 @@ contextBridge.exposeInMainWorld('electronAPI', {
   // Partner web API (/api/partner/... & /api/chat/...); resolves { ok, status, data }
   api: (method, path, body) => ipcRenderer.invoke('api:request', { method, path, body }),
   // code: the customer's 4-digit delivery code, needed when the shop delivers itself
-  updateOrderStatus: (orderId, status, code, cashCollected) => {
+  // Cash on Pickup is settled with the partner COD endpoint (action mark_collected), not here.
+  updateOrderStatus: (orderId, status, code) => {
     const body = { status };
     if (code !== undefined) body.code = code;
-    if (cashCollected) body.cashCollected = true;
     return ipcRenderer.invoke('api:request', { method: 'PATCH', path: `/api/partner/orders/${encodeURIComponent(orderId)}`, body });
   },
   bookCourier: (orderId) =>
@@ -32,13 +32,22 @@ contextBridge.exposeInMainWorld('electronAPI', {
   // Print jobs
   getJobs: () => ipcRenderer.invoke('jobs:get'),
   syncJobs: () => ipcRenderer.invoke('jobs:sync'),
+  // accept | reject | retry | reprint | cancel (reason required) | dismiss_attention
   jobAction: (jobId, action, reason) => ipcRenderer.invoke('jobs:action', { jobId, action, reason }),
   setPaused: (paused) => ipcRenderer.invoke('jobs:set-paused', paused),
   onJobsChanged: (cb) => listen('jobs-changed', cb),
   onPrintStatus: (cb) => listen('print_status', cb),
 
-  // Print again, printers
+  // Print again on this computer only: the fallback when the server can't be reached
   printAgain: (order) => ipcRenderer.invoke('queue:print-again', order),
+  // Shops: list, this computer's shop, QR poster (opened in the system PDF viewer)
+  listShops: () => ipcRenderer.invoke('shops:list'),
+  setDeviceShop: (shopId) => ipcRenderer.invoke('device:set-shop', shopId),
+  openShopPoster: (shopId, size, code) => ipcRenderer.invoke('shops:open-poster', { shopId, size, code }),
+  // Address search for the Shop page map, through the FunPrinting API: { ok, results } / { ok, result }
+  geocode: (q) => ipcRenderer.invoke('geo:geocode', String(q ?? '')),
+  reverseGeocode: (lat, lng) => ipcRenderer.invoke('geo:reverse-geocode', { lat: Number(lat), lng: Number(lng) }),
+  // Printers
   getPrinters: () => ipcRenderer.invoke('printers:list'),
   refreshPrinters: () => ipcRenderer.invoke('printers:refresh'),
   testPrinter: (id) => ipcRenderer.invoke('printers:test', id),

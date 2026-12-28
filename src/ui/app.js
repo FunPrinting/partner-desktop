@@ -32,7 +32,10 @@
     if (page === 'orders') pages.orders.load();
     if (page === 'messages') pages.messages.load();
     if (page === 'shop') pages.shop.load();
-    if (page === 'settings') pages.settings.loadPrinters();
+    if (page === 'settings') {
+      pages.settings.loadPrinters();
+      pages.settings.loadShops();
+    }
   }
 
   $('nav').addEventListener('click', (e) => {

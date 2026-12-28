@@ -8,7 +8,9 @@
  * Taking one job at a time lets several computers share a shop's queue.
  *
  * The job list is fetched on start-up, on every socket (re)connect, when the
- * socket says jobs:available, and every minute, so an offline period loses nothing.
+ * socket says jobs:available (the fast path), and by a fallback poll every 20 s
+ * (src/main/pollScheduler.js: one at a time, slower after network errors, off while
+ * printing is paused or signed out), so an offline period loses nothing.
  * The server is the source of truth: a job that disappears from the active list
  * (cancelled, refunded, taken over) is removed from the local queue.
  *
@@ -23,9 +25,10 @@ const session = require('./session');
 const { jobIsPossible } = require('../print/router');
 const { reportError } = require('./errorReporter');
 const prefs = require('./prefs');
+const partnerApi = require('./partnerApi').createPartnerApi({ apiFetch: session.apiFetch, apiFetchBuffer: session.apiFetchBuffer });
+const { createPollScheduler, isBackoffError } = require('./pollScheduler');
 
 const STATE_FILE = path.join(app.getPath('userData'), 'job-state.json');
-const POLL_MS = 60_000;
 const HEARTBEAT_MS = 2 * 60_000;
 const FAILURE_COOLDOWN_MS = 2 * 60_000;
 
@@ -39,7 +42,6 @@ let lastSyncAt = null;
 let lastError = null;
 let syncing = null;
 let rerun = false;
-let pollTimer = null;
 let heartbeatTimer = null;
 let cooldownUntil = 0;
 let paused = false;
@@ -364,10 +366,13 @@ function notifyNewPending() {
 // ── Sync ───────────────────────────────────────────────────────────────
 
 async function syncOnce() {
+  let loaded = false;
   try {
     await flushReports();
     const res = await session.apiFetch('/api/partner/v1/jobs?scope=active');
-    if (!res.ok) throw new Error(res.data.error || `Could not load jobs (${res.status})`);
+    if (!res.ok) throw Object.assign(new Error(res.data.error || `Could not load jobs (${res.status})`), { status: res.status });
+    loaded = true;
+    poller.succeeded();
     serverJobs = Array.isArray(res.data.jobs) ? res.data.jobs : [];
     lastSyncAt = Date.now();
     lastError = null;
@@ -376,12 +381,17 @@ async function syncOnce() {
     await claimNext();
   } catch (err) {
     if (err instanceof session.NotSignedInError) return;
+    // Only a job list that could not be loaded slows the poll (offline, 5xx, 429)
+    if (!loaded && isBackoffError(err)) poller.failed();
     lastError = err.message;
     console.warn(`Job sync failed: ${err.message}`);
   }
 }
 
-/** Fetch the job list and act on it. Calls during a sync run one more sync after it. */
+/**
+ * Fetch the job list and act on it. Single-flight: a call during a sync (socket
+ * wake-up, poll, UI) runs one more sync after it instead of a second one in parallel.
+ */
 function sync(reason = 'sync') {
   if (!session.getDeviceId()) return Promise.resolve();
   if (syncing) {
@@ -400,6 +410,13 @@ function sync(reason = 'sync') {
   return syncing;
 }
 
+// The fallback poll: 20 s, backing off to 2 min while the server can't be reached,
+// and off while printing is paused or nobody is signed in
+const poller = createPollScheduler({
+  tick: () => sync('poll'),
+  shouldPoll: () => !paused && Boolean(session.getDeviceId()),
+});
+
 // ── Public API ─────────────────────────────────────────────────────────
 
 function init(listener, { newOrder, printService } = {}) {
@@ -415,15 +432,13 @@ function init(listener, { newOrder, printService } = {}) {
 }
 
 function start() {
-  clearInterval(pollTimer);
-  pollTimer = setInterval(() => sync('poll'), POLL_MS);
+  poller.start();
   return sync('start');
 }
 
 /** Signed out: forget the job locally (its lease runs out on the server). */
 function stop() {
-  clearInterval(pollTimer);
-  pollTimer = null;
+  poller.stop();
   dropCurrent('signed out');
   state.pendingReports = [];
   saveState();
@@ -441,19 +456,20 @@ async function releaseCurrent() {
 
 function setPaused(value) {
   paused = Boolean(value);
+  poller.refresh();
   emit();
   if (!paused) sync('resumed');
 }
 
-/** accept | reject from the UI (manual-acceptance shops). */
+/**
+ * Shop actions from the UI (src/main/partnerApi.js): accept | reject (manual-acceptance
+ * shops), retry, reprint, cancel (with a reason; online payments are refunded), dismiss_attention.
+ * A job retried or reprinted goes back to the queue and prints through the normal flow.
+ */
 async function jobAction(jobId, action, reason) {
-  if (action !== 'accept' && action !== 'reject') throw new Error('Unknown action');
-  const res = await session.apiFetch(jobPath(jobId), {
-    method: 'POST',
-    body: action === 'reject' ? { action, ...(reason ? { reason: String(reason).slice(0, 200) } : {}) } : { action },
-  });
-  sync(`job ${action}`);
-  return { ok: res.ok, error: res.ok ? undefined : res.data.error || `Request failed (${res.status})` };
+  const result = await partnerApi.jobAction(jobId, action, { reason });
+  if (result.status !== 400) sync(`job ${action}`);
+  return result;
 }
 
 module.exports = { init, start, stop, sync, releaseCurrent, setPaused, jobAction, snapshot, onRunnerStatus };

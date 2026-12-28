@@ -11,18 +11,21 @@ const FILE = path.join(app.getPath('userData'), 'prefs.json');
 
 const DEFAULTS = {
   printerName: null, // the printer chosen in the earlier app version (migrated into `printers`)
-  printers: {}, // per printer, by stable id: { enabled, preferredBw, name } (src/print/registry.js)
+  printers: {}, // per printer, by stable id: { enabled, preferredBw, name, reverseOrder?, singleJob? } (src/print/registry.js)
+  // Reverse page order and single-job mode are per printer (src/print/stackOrder.js); the old global
+  // cohesiveJobs / lifoStackOrder keys left in prefs.json are ignored.
   theme: 'system', // system | light | dark
   notifyNewOrders: true, // system notification for orders to accept
   soundNewOrders: false, // chime for orders to accept
   printSummarySheet: true, // order summary page on top of multi-page jobs
   autoReadyForPickup: true, // pickup orders move to "ready for pickup" after printing
-  cohesiveJobs: true, // send mixed documents as one continuous job on inkjets
-  lifoStackOrder: true, // LIFO page order (N to 1) for face-up inkjet trays
   pageScaling: 'fit', // fit (Fit Printable) | shrink (Shrink Oversized) | none (100% Actual) | fill (Fit Paper)
   openAtLogin: false,
   keepRunningInTray: false, // closing the window keeps printing in the background
   developerMode: false, // show the system log panel
+  // The shop last chosen under "This computer is at" (a shop id, not a secret). Only shown
+  // when the server does not say; the server keeps the real assignment (PATCH /api/partner/devices/self).
+  deviceShopId: null,
 };
 
 const TYPES = {
@@ -30,6 +33,7 @@ const TYPES = {
   printers: (v) => v !== null && typeof v === 'object' && !Array.isArray(v) && JSON.stringify(v).length < 100_000,
   theme: (v) => v === 'system' || v === 'light' || v === 'dark',
   pageScaling: (v) => ['fit', 'shrink', 'none', 'fill'].includes(v),
+  deviceShopId: (v) => v === null || (typeof v === 'string' && /^[A-Za-z0-9_-]{1,100}$/.test(v)),
 };
 
 const events = new EventEmitter();

@@ -7,6 +7,7 @@
  *   src/main/tokenStore.js    tokens encrypted with the OS keychain
  *   src/main/connection.js    socket to the relay (change notifications only)
  *   src/main/jobSync.js       print jobs from the API -> local print queue
+ *   src/main/pollScheduler.js the 20 s fallback job poll (single-flight, backoff)
  *   src/main/errorReporter.js errors -> web app error log
  *   src/main/ipcHandlers.js   IPC for the windows
  *   src/main/window.js, orderWindow.js, updater.js, tray.js
@@ -45,14 +46,8 @@ if (process.argv.includes('--self-test')) {
   });
 
   app.whenReady().then(async () => {
-    // On macOS, register this app with the application firewall so printer
-    // discovery (mDNS, IPP sweeps) isn't silently blocked with EHOSTUNREACH.
-    // This must run before any network I/O (printer scans, relay connection).
-    if (process.platform === 'darwin') {
-      const { ensureFirewallAccess } = require('./src/main/firewall');
-      const fw = await ensureFirewallAccess().catch((err) => ({ action: 'error', reason: err.message }));
-      console.log('Firewall check:', JSON.stringify(fw));
-    }
+    // macOS printer discovery needs Local Network permission, which macOS grants per
+    // signed app (see README "macOS signing"); nothing to set up here.
 
     const prefs = require('./src/main/prefs');
     const session = require('./src/main/session');

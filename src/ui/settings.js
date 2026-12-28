@@ -25,6 +25,22 @@ function initSettings({ getPrefs, setPrefs }) {
     return out.join(' ');
   }
 
+  /** Why a page-order setting has its value, for the printer row. */
+  const SOURCE = { shop: 'your choice', printer: 'reported by the printer', type: 'usual for this type of printer', default: 'default' };
+  /** Per-printer page order and single-job toggles (src/print/stackOrder.js). */
+  function orderOptions(p) {
+    if (typeof p.reverseOrder !== 'boolean') return '';
+    const custom = p.reverseOrderSource === 'shop' || p.singleJobSource === 'shop';
+    return `<div class="row-sub printer-order">
+      <label title="For face-up output trays (most inkjets): page 1 and the order summary finish on top. Turn off for face-down trays (most lasers).">
+        <input type="checkbox" data-reverse="${esc(p.id)}" ${p.reverseOrder ? 'checked' : ''}> Last page first (face-up tray) <span class="muted">· ${esc(SOURCE[p.reverseOrderSource] || '')}</span>
+      </label>
+      <label title="Sends a document with colour and B&amp;W pages as one colour job, for inkjets that stop between jobs. B&amp;W pages are then printed (and counted) as colour.">
+        <input type="checkbox" data-single="${esc(p.id)}" ${p.singleJob ? 'checked' : ''}> Mixed colour as one job <span class="muted">· ${esc(SOURCE[p.singleJobSource] || '')}</span>
+      </label>
+      ${custom ? `<button class="btn btn-plain" data-order-reset="${esc(p.id)}" title="Use what the printer reports, or the usual setting for its type">Use defaults</button>` : ''}
+    </div>`;
+  }
   function renderPrinters() {
     const problem = lastError ? `<div class="row"><div class="row-main"><div class="row-title" style="color:var(--danger,#c0392b)">The printer system could not be read</div><div class="row-sub">${esc(lastError)}</div><div class="row-sub">Click Refresh to try again. If this keeps happening, send the Logs page to FunPrinting support.</div></div></div>` : '';
     if (!printers.length) {
@@ -47,7 +63,7 @@ function initSettings({ getPrefs, setPrefs }) {
         const moveNote = move ? `<div class="row-sub">This printer has a new address (${esc(move.address || 'new')}). Update the address to use it again.</div>` : '';
         return `<div class="row">
           ${icon('printer')}
-          <div class="row-main"><div class="row-title">${esc(p.displayName || p.name)}</div><div class="row-sub">${esc(sub)}</div>${moveNote}<div class="row-sub">${badges(p)}</div></div>
+          <div class="row-main"><div class="row-title">${esc(p.displayName || p.name)}</div><div class="row-sub">${esc(sub)}</div>${moveNote}<div class="row-sub">${badges(p)}</div>${orderOptions(p)}</div>
           ${moveBtn}
           ${bwBtn}
           <button class="btn btn-plain" data-test="${esc(p.id)}">Test page</button>
@@ -81,7 +97,7 @@ function initSettings({ getPrefs, setPrefs }) {
 
   function nothingFoundHelp() {
     if (platform === 'win') return 'Check the printer is on and on the same network. In Windows Settings → Network, set this Wi-Fi to Private. If Windows asked whether to allow FunPrinting on networks, allow it.';
-    if (platform === 'mac') return 'Check the printer is on and on the same Wi-Fi. In System Settings → Privacy & Security → Local Network, switch FunPrinting Partner on.';
+    if (platform === 'mac') return 'Check the printer is on and on the same Wi-Fi. In System Settings → Privacy & Security → Local Network, switch FunPrinting Partner on. If it is not listed, install the latest FunPrinting Partner from the FunPrinting website (a signed build) and open it again.';
     return 'Check the printer is on and on the same network, and that a firewall is not blocking port 5353 (mDNS).';
   }
 
@@ -94,7 +110,7 @@ function initSettings({ getPrefs, setPrefs }) {
           'warning',
           'This computer is not letting the app check printers on the network',
           platform === 'mac'
-            ? 'Open System Settings → Privacy & Security → Local Network and switch FunPrinting Partner on. Printing still works; the app just cannot tell whether a Wi-Fi printer is switched off.'
+            ? 'Open System Settings → Privacy & Security → Local Network and switch FunPrinting Partner on, then click Search again. If FunPrinting Partner is not in that list, this copy of the app is not properly signed: install the latest signed build from the FunPrinting website, open it and allow Local Network when asked. Printing to printers already set up still works meanwhile.'
             : 'A firewall is blocking the app. Allow FunPrinting Partner on private networks. Printing still works.'
         )}</div></div>`
       : '';
@@ -165,6 +181,10 @@ function initSettings({ getPrefs, setPrefs }) {
   }
 
   printersList.addEventListener('change', async (e) => {
+    const rev = e.target.closest('[data-reverse]');
+    if (rev) return setPrinters(await window.electronAPI.updatePrinter(rev.dataset.reverse, { reverseOrder: rev.checked }));
+    const single = e.target.closest('[data-single]');
+    if (single) return setPrinters(await window.electronAPI.updatePrinter(single.dataset.single, { singleJob: single.checked }));
     const input = e.target.closest('[data-printer]');
     if (!input) return;
     setPrinters(await window.electronAPI.updatePrinter(input.dataset.printer, { enabled: input.checked }));
@@ -214,6 +234,11 @@ function initSettings({ getPrefs, setPrefs }) {
       test.textContent = 'Test page';
       if (r.ok) toast(`Test page printed in ${r.seconds} s.`);
       else await ask({ title: 'Test page failed', message: r.error, cancel: null });
+      return;
+    }
+    const reset = e.target.closest('[data-order-reset]');
+    if (reset) {
+      setPrinters(await window.electronAPI.updatePrinter(reset.dataset.orderReset, { reverseOrder: null, singleJob: null }));
       return;
     }
     const btn = e.target.closest('[data-bw]');
@@ -319,5 +344,57 @@ function initSettings({ getPrefs, setPrefs }) {
     window.location.reload();
   });
 
-  return { renderPrefs, loadPrinters };
+  // ── This computer is at (shop assignment) ──────────────────────────
+  const shopSelect = $('device-shop-select');
+  let deviceShopId = null;
+  let shopList = [];
+
+  function renderDeviceShop() {
+    const shops = activeShops(shopList);
+    $('device-shop-section').classList.toggle('hidden', shops.length === 0);
+    shopSelect.innerHTML =
+      `<option value="">All my shops</option>` +
+      shops.map((sh) => `<option value="${esc(sh._id)}">${esc(sh.name || sh.code || 'Shop')}${sh.code ? ` (${esc(sh.code)})` : ''}</option>`).join('');
+    shopSelect.value = shops.some((sh) => sh._id === deviceShopId) ? deviceShopId : '';
+    const hint = deviceShopHint(shopList, shopSelect.value);
+    $('device-shop-hint').textContent = hint;
+    $('device-shop-hint').classList.toggle('hidden', !hint);
+    const chosen = shops.find((sh) => sh._id === shopSelect.value);
+    $('device-shop-sub').textContent = chosen ? `Orders for ${chosen.name || 'this shop'} print here.` : 'Choose the shop this computer is in.';
+  }
+
+  /** The server's record of this computer's shop, if it reports one. */
+  async function serverDeviceShop() {
+    const { ok, data } = await window.electronAPI.api('GET', '/api/partner/devices');
+    if (!ok || !Array.isArray(data?.devices)) return undefined;
+    const me = data.devices.find((d) => d.deviceId === data.currentDeviceId);
+    return me && 'shopId' in me ? me.shopId || null : undefined;
+  }
+
+  async function loadShops() {
+    const res = await window.electronAPI.listShops();
+    if (!res.ok) return; // keep what is shown; the section stays hidden until shops load
+    shopList = res.shops;
+    const fromServer = await serverDeviceShop().catch(() => undefined);
+    deviceShopId = fromServer !== undefined ? fromServer : (await getPrefs()).deviceShopId || null;
+    renderDeviceShop();
+  }
+
+  shopSelect.addEventListener('change', async () => {
+    const next = shopSelect.value || null;
+    shopSelect.disabled = true;
+    const res = await window.electronAPI.setDeviceShop(next);
+    shopSelect.disabled = false;
+    if (!res.ok) {
+      renderDeviceShop(); // back to the saved choice
+      await ask({ title: 'Could not save the shop', message: res.error || 'Please try again.', cancel: null });
+      return;
+    }
+    deviceShopId = next;
+    setPrefs({ deviceShopId: next });
+    renderDeviceShop();
+    toast(next ? 'Saved. This computer prints that shop\'s orders.' : 'Saved. Orders from all your shops print here.');
+  });
+
+  return { renderPrefs, loadPrinters, loadShops };
 }
