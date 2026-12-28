@@ -173,7 +173,8 @@ function registerIpcHandlers(getMainWindow, { onSignedIn, printService }) {
   handle('printers:update', (id, patch) => {
     if (typeof id !== 'string') throw new Error('Unknown printer');
     const p = patch && typeof patch === 'object' ? patch : {};
-    const snap = printService.registry.update(id, { enabled: p.enabled, preferredBw: p.preferredBw });
+    const pick = (v) => (typeof v === 'boolean' || v === null ? v : undefined);
+    const snap = printService.registry.update(id, { enabled: p.enabled, preferredBw: p.preferredBw, reverseOrder: pick(p.reverseOrder), singleJob: pick(p.singleJob) });
     jobSync.sync('printers changed').catch(() => undefined);
     return snap;
   });

@@ -62,7 +62,7 @@ function capabilitiesFrom(a) {
   const sides = a['sides-supported'] || [];
   const colourModes = a['print-color-mode-supported'] || [];
   const media = [...new Set((a['media-supported'] || []).map(PAPER_OF).filter(Boolean))];
-  return {
+  const caps = {
     color: a['color-supported']?.[0] === true || colourModes.includes('color'),
     duplex: sides.some((s) => String(s).startsWith('two-sided')),
     media,
@@ -70,6 +70,12 @@ function capabilitiesFrom(a) {
     colourModes,
     mediaKeywords: a['media-supported'] || [],
   };
+  // How the output stacks (PWG 5100.2 / 5100.3), for the reverse-order default (src/print/stackOrder.js).
+  // Only set when the printer reports it.
+  if (a['output-bin-supported']?.length) caps.outputBinSupported = a['output-bin-supported'].map(String);
+  if (a['output-bin-default']?.[0] != null) caps.outputBinDefault = String(a['output-bin-default'][0]);
+  if (a['page-delivery-default']?.[0] != null) caps.pageDeliveryDefault = String(a['page-delivery-default'][0]);
+  return caps;
 }
 
 function printerFrom(a, defaultName) {
@@ -153,7 +159,12 @@ function createCupsEngine({ ipp = defaultIpp, run = defaultRun, ippOptions = {},
 
     async capabilities(name) {
       const { caps: c } = await caps(name, { fresh: true });
-      return { color: c.color, duplex: c.duplex, media: c.media };
+      const out = { color: c.color, duplex: c.duplex, media: c.media };
+      // Output stacking, only when the printer reports it
+      if (c.outputBinSupported) out.outputBinSupported = c.outputBinSupported;
+      if (c.outputBinDefault) out.outputBinDefault = c.outputBinDefault;
+      if (c.pageDeliveryDefault) out.pageDeliveryDefault = c.pageDeliveryDefault;
+      return out;
     },
 
     async status(name) {

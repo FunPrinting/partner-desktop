@@ -25,6 +25,22 @@ function initSettings({ getPrefs, setPrefs }) {
     return out.join(' ');
   }
 
+  /** Why a page-order setting has its value, for the printer row. */
+  const SOURCE = { shop: 'your choice', printer: 'reported by the printer', type: 'usual for this type of printer', default: 'default' };
+  /** Per-printer page order and single-job toggles (src/print/stackOrder.js). */
+  function orderOptions(p) {
+    if (typeof p.reverseOrder !== 'boolean') return '';
+    const custom = p.reverseOrderSource === 'shop' || p.singleJobSource === 'shop';
+    return `<div class="row-sub printer-order">
+      <label title="For face-up output trays (most inkjets): page 1 and the order summary finish on top. Turn off for face-down trays (most lasers).">
+        <input type="checkbox" data-reverse="${esc(p.id)}" ${p.reverseOrder ? 'checked' : ''}> Last page first (face-up tray) <span class="muted">· ${esc(SOURCE[p.reverseOrderSource] || '')}</span>
+      </label>
+      <label title="Sends a document with colour and B&amp;W pages as one colour job, for inkjets that stop between jobs. B&amp;W pages are then printed (and counted) as colour.">
+        <input type="checkbox" data-single="${esc(p.id)}" ${p.singleJob ? 'checked' : ''}> Mixed colour as one job <span class="muted">· ${esc(SOURCE[p.singleJobSource] || '')}</span>
+      </label>
+      ${custom ? `<button class="btn btn-plain" data-order-reset="${esc(p.id)}" title="Use what the printer reports, or the usual setting for its type">Use defaults</button>` : ''}
+    </div>`;
+  }
   function renderPrinters() {
     const problem = lastError ? `<div class="row"><div class="row-main"><div class="row-title" style="color:var(--danger,#c0392b)">The printer system could not be read</div><div class="row-sub">${esc(lastError)}</div><div class="row-sub">Click Refresh to try again. If this keeps happening, send the Logs page to FunPrinting support.</div></div></div>` : '';
     if (!printers.length) {
@@ -47,7 +63,7 @@ function initSettings({ getPrefs, setPrefs }) {
         const moveNote = move ? `<div class="row-sub">This printer has a new address (${esc(move.address || 'new')}). Update the address to use it again.</div>` : '';
         return `<div class="row">
           ${icon('printer')}
-          <div class="row-main"><div class="row-title">${esc(p.displayName || p.name)}</div><div class="row-sub">${esc(sub)}</div>${moveNote}<div class="row-sub">${badges(p)}</div></div>
+          <div class="row-main"><div class="row-title">${esc(p.displayName || p.name)}</div><div class="row-sub">${esc(sub)}</div>${moveNote}<div class="row-sub">${badges(p)}</div>${orderOptions(p)}</div>
           ${moveBtn}
           ${bwBtn}
           <button class="btn btn-plain" data-test="${esc(p.id)}">Test page</button>
@@ -165,6 +181,10 @@ function initSettings({ getPrefs, setPrefs }) {
   }
 
   printersList.addEventListener('change', async (e) => {
+    const rev = e.target.closest('[data-reverse]');
+    if (rev) return setPrinters(await window.electronAPI.updatePrinter(rev.dataset.reverse, { reverseOrder: rev.checked }));
+    const single = e.target.closest('[data-single]');
+    if (single) return setPrinters(await window.electronAPI.updatePrinter(single.dataset.single, { singleJob: single.checked }));
     const input = e.target.closest('[data-printer]');
     if (!input) return;
     setPrinters(await window.electronAPI.updatePrinter(input.dataset.printer, { enabled: input.checked }));
@@ -214,6 +234,11 @@ function initSettings({ getPrefs, setPrefs }) {
       test.textContent = 'Test page';
       if (r.ok) toast(`Test page printed in ${r.seconds} s.`);
       else await ask({ title: 'Test page failed', message: r.error, cancel: null });
+      return;
+    }
+    const reset = e.target.closest('[data-order-reset]');
+    if (reset) {
+      setPrinters(await window.electronAPI.updatePrinter(reset.dataset.orderReset, { reverseOrder: null, singleJob: null }));
       return;
     }
     const btn = e.target.closest('[data-bw]');

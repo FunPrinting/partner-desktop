@@ -1,6 +1,7 @@
 'use strict';
 
 const { EventEmitter } = require('node:events');
+const { printSettings } = require('./stackOrder');
 
 /**
  * The shop's printers: what the OS has, what each can do, whether it is ready, and which
@@ -10,7 +11,9 @@ const { EventEmitter } = require('node:events');
  *   connected), so renaming a printer in the OS keeps its settings.
  * - Refreshed every `intervalMs`, on wake from sleep, and on demand. Capabilities are read
  *   when a printer first appears or changes driver/connection, and every `capsTtlMs`.
- * - Settings per printer: { enabled, preferredBw, name } saved through `store`.
+ * - Settings per printer: { enabled, preferredBw, name, reverseOrder?, singleJob? } saved through
+ *   `store`. reverseOrder / singleJob are only stored once the shop chooses; until then the
+ *   snapshot shows the default from src/print/stackOrder.js (what the printer reports, its type).
  * - First run: the system default printer is enabled. A printer chosen in the older app
  *   version (`legacyPrinterName`) is enabled instead.
  */
@@ -46,6 +49,7 @@ function createRegistry({ engine, store, intervalMs = 15_000, capsTtlMs = 10 * 6
         needsTest: Boolean(s[p.id]?.needsTest),
         source: s[p.id]?.source,
         sourceUrl: s[p.id]?.sourceUrl,
+        ...printSettings(p, s[p.id]),
       })),
       available,
       moves,
@@ -139,7 +143,11 @@ function createRegistry({ engine, store, intervalMs = 15_000, capsTtlMs = 10 * 6
     return refreshing;
   }
 
-  /** { enabled?, preferredBw? } for one printer. Only one printer is preferred for B&W. */
+  /**
+   * { enabled?, preferredBw?, reverseOrder?, singleJob? } for one printer. Only one printer is
+   * preferred for B&W. reverseOrder / singleJob: true or false is the shop's choice, null goes
+   * back to the printer's default.
+   */
   function update(id, patch = {}) {
     const p = printers.get(id);
     if (!p) throw new Error('Unknown printer');
@@ -151,6 +159,10 @@ function createRegistry({ engine, store, intervalMs = 15_000, capsTtlMs = 10 * 6
       cur.preferredBw = patch.preferredBw;
     }
     if (!cur.enabled) cur.preferredBw = false;
+    for (const key of ['reverseOrder', 'singleJob']) {
+      if (typeof patch[key] === 'boolean') cur[key] = patch[key];
+      else if (patch[key] === null) delete cur[key];
+    }
     s[id] = cur;
     saveSettings(s);
     events.emit('changed', snapshot());
