@@ -80,4 +80,36 @@ Same design tokens as the mobile app: neutral surfaces, brand indigo on content 
 | `src/print/discovery/` | Finds Wi-Fi printers on the network (mDNS: IPP, IPPS, raw 9100, LPD), merges them to one entry per printer, reads their properties over IPP, matches them to printers already set up, and notices a printer that stopped answering or moved to a new address |
 | `src/print/engines/cupsSetup.js`, `windowsSetup.js` | Setting a found printer up in the OS (the **Add** button) |
 | `native/fp-print/` | Rust add-on for Windows printing |
-| `src/ui/` | Window scripts: `app.js` (shell), `jobs.js`, `orders.js`, `shop.js`, `settings.js`, `orderWindow.js`, `util.js`, `styles.css` |
+| `src/ui/` | Window scripts: `app.js` (shell), `jobs.js`, `orders.js`, `shop.js`, `settings.js`, `orderWindow.js`, `util.js`, `jobTools.js` (which job buttons show, tested), `styles.css` |
+
+## macOS signing
+
+macOS only lets an app use the local network (finding Wi-Fi printers over Bonjour, checking a printer is on) after the user allows it under **System Settings → Privacy & Security → Local Network**. macOS keys that permission to the app's code signature. A build that is not signed as this app (the bundle keeps the Electron binary's linker signature: `codesign -dv` shows `Identifier=Electron`, `Signature=adhoc`, `Info.plist=not bound`) never appears in that list, so every connection to a printer fails with `EHOSTUNREACH` and Settings says "No printers found" even though other programs on the Mac see the printer. The application firewall is not involved: it only filters incoming connections.
+
+The build config is `electron-builder.js` (not `package.json`, so it can read the environment):
+
+| Environment | Result |
+|---|---|
+| Nothing set | Ad-hoc signature (`identity: "-"`) over the whole bundle: identifier `com.funprinting.partner`, Info.plist bound. Local Network works on the Mac that installs it, but macOS asks again after every update (an ad-hoc signature changes with every build) and Gatekeeper warns on other Macs. No hardened runtime (with an ad-hoc signature it would reject Electron's frameworks), not notarized. Fine for testing. |
+| `CSC_LINK` (+ `CSC_KEY_PASSWORD`) or `CSC_NAME` | Signed with your **Developer ID Application** certificate, hardened runtime on, entitlements from `build/entitlements.mac.plist` (only `com.apple.security.cs.allow-jit`, which V8 needs; the `network.client/server` entitlements only apply to sandboxed apps). |
+| …plus Apple credentials | Also notarized and stapled by electron-builder's built-in notarization. Any one of: `APPLE_API_KEY` (path to the `.p8` key), `APPLE_API_KEY_ID`, `APPLE_API_ISSUER` (recommended); or `APPLE_ID`, `APPLE_APP_SPECIFIC_PASSWORD`, `APPLE_TEAM_ID`; or `APPLE_KEYCHAIN_PROFILE` (+ `APPLE_KEYCHAIN`). Without them notarizing is skipped. |
+
+Release build on a Mac:
+
+```
+export CSC_LINK=/path/to/DeveloperID_Application.p12 CSC_KEY_PASSWORD=…        # or CSC_NAME="Your Company (TEAMID)" if it is in the keychain
+export APPLE_API_KEY=/path/to/AuthKey_XXXX.p8 APPLE_API_KEY_ID=XXXX APPLE_API_ISSUER=…
+npx electron-builder --mac
+```
+
+In GitHub Actions, store these as secrets and pass them as `env` to the "Build macOS App" step (`CSC_LINK` may be the base64 of the `.p12`).
+
+Check a build (or an installed app):
+
+```
+codesign -dv --verbose=2 "/Applications/FunPrinting Partner.app"   # Identifier=com.funprinting.partner, Authority=Developer ID Application: …, flags=…(runtime)
+spctl -a -vv "/Applications/FunPrinting Partner.app"               # accepted, source=Notarized Developer ID
+"/Applications/FunPrinting Partner.app/Contents/MacOS/FunPrinting Partner" --self-test
+```
+
+`--self-test` prints a `codesign:` line (identifier, signature, whether Info.plist is bound, hardened runtime) to stderr and includes it as `codeSign` in its JSON report. After installing a properly signed build, open it once and allow Local Network when macOS asks; if the earlier unsigned copy was allowed, remove it from the list.

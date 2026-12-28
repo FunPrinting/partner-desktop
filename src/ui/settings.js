@@ -97,7 +97,7 @@ function initSettings({ getPrefs, setPrefs }) {
 
   function nothingFoundHelp() {
     if (platform === 'win') return 'Check the printer is on and on the same network. In Windows Settings → Network, set this Wi-Fi to Private. If Windows asked whether to allow FunPrinting on networks, allow it.';
-    if (platform === 'mac') return 'Check the printer is on and on the same Wi-Fi. In System Settings → Privacy & Security → Local Network, switch FunPrinting Partner on.';
+    if (platform === 'mac') return 'Check the printer is on and on the same Wi-Fi. In System Settings → Privacy & Security → Local Network, switch FunPrinting Partner on. If it is not listed, install the latest FunPrinting Partner from the FunPrinting website (a signed build) and open it again.';
     return 'Check the printer is on and on the same network, and that a firewall is not blocking port 5353 (mDNS).';
   }
 
@@ -110,7 +110,7 @@ function initSettings({ getPrefs, setPrefs }) {
           'warning',
           'This computer is not letting the app check printers on the network',
           platform === 'mac'
-            ? 'Open System Settings → Privacy & Security → Local Network and switch FunPrinting Partner on. Printing still works; the app just cannot tell whether a Wi-Fi printer is switched off.'
+            ? 'Open System Settings → Privacy & Security → Local Network and switch FunPrinting Partner on, then click Search again. If FunPrinting Partner is not in that list, this copy of the app is not properly signed: install the latest signed build from the FunPrinting website, open it and allow Local Network when asked. Printing to printers already set up still works meanwhile.'
             : 'A firewall is blocking the app. Allow FunPrinting Partner on private networks. Printing still works.'
         )}</div></div>`
       : '';
