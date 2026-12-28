@@ -86,7 +86,7 @@ function createConfig(env = process.env) {
       '!scripts/**',
       '!.github/**',
       '!dist/**',
-      '!electron-builder.js',
+      '!electron-builder.cjs',
     ],
     asarUnpack: ['native/fp-print/fp-print.node', 'native/fp-print/pdfium.dll'],
     linux: { target: ['AppImage'], category: 'Utility', icon: 'build/icons' },

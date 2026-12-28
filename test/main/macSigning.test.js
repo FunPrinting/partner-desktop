@@ -5,7 +5,7 @@ const fs = require('node:fs');
 const path = require('node:path');
 
 const ROOT = path.join(__dirname, '..', '..');
-const builder = require('../../electron-builder');
+const builder = require('../../electron-builder.cjs');
 const { parseCodesign, appBundlePath, describeCodeSign } = require('../../src/main/codeSignInfo');
 
 /** Every .js / .html file of the app (not node_modules, dist or tests). */
@@ -28,7 +28,7 @@ test('the macOS firewall registration is gone', () => {
   }
 });
 
-test('package.json has no "build" key, so electron-builder.js is used', () => {
+test('package.json has no "build" key, so electron-builder.cjs is used', () => {
   const pkg = JSON.parse(fs.readFileSync(path.join(ROOT, 'package.json'), 'utf8'));
   assert.equal(pkg.build, undefined);
   assert.equal(typeof builder, 'function');
@@ -39,7 +39,7 @@ test('electron-builder config: appId and Local Network Info.plist keys', () => {
   assert.equal(cfg.appId, 'com.funprinting.partner');
   assert.match(cfg.mac.extendInfo.NSLocalNetworkUsageDescription, /printers/);
   for (const s of ['_ipp._tcp', '_ipps._tcp']) assert.ok(cfg.mac.extendInfo.NSBonjourServices.includes(s));
-  assert.ok(cfg.files.includes('!electron-builder.js'));
+  assert.ok(cfg.files.includes('!electron-builder.cjs'));
 });
 
 test('no certificate: ad-hoc signed as the app (identity "-"), no hardened runtime, no notarizing', () => {

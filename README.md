@@ -88,7 +88,7 @@ Same design tokens as the mobile app: neutral surfaces, brand indigo on content 
 
 macOS only lets an app use the local network (finding Wi-Fi printers over Bonjour, checking a printer is on) after the user allows it under **System Settings → Privacy & Security → Local Network**. macOS keys that permission to the app's code signature. A build that is not signed as this app (the bundle keeps the Electron binary's linker signature: `codesign -dv` shows `Identifier=Electron`, `Signature=adhoc`, `Info.plist=not bound`) never appears in that list, so every connection to a printer fails with `EHOSTUNREACH` and Settings says "No printers found" even though other programs on the Mac see the printer. The application firewall is not involved: it only filters incoming connections.
 
-The build config is `electron-builder.js` (not `package.json`, so it can read the environment):
+The build config is `electron-builder.cjs` (not `package.json`, so it can read the environment):
 
 | Environment | Result |
 |---|---|

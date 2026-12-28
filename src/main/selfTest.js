@@ -9,7 +9,7 @@
 const os = require('node:os');
 const path = require('node:path');
 
-const APP_ID = 'com.funprinting.partner'; // electron-builder.js appId
+const APP_ID = 'com.funprinting.partner'; // electron-builder.cjs appId
 
 async function runSelfTest(app) {
   const report = { ok: false, platform: process.platform, arch: process.arch, version: app.getVersion(), packaged: app.isPackaged };
