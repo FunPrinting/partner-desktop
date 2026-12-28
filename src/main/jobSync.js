@@ -23,6 +23,7 @@ const session = require('./session');
 const { jobIsPossible } = require('../print/router');
 const { reportError } = require('./errorReporter');
 const prefs = require('./prefs');
+const partnerApi = require('./partnerApi').createPartnerApi({ apiFetch: session.apiFetch, apiFetchBuffer: session.apiFetchBuffer });
 
 const STATE_FILE = path.join(app.getPath('userData'), 'job-state.json');
 const POLL_MS = 60_000;
@@ -445,15 +446,15 @@ function setPaused(value) {
   if (!paused) sync('resumed');
 }
 
-/** accept | reject from the UI (manual-acceptance shops). */
+/**
+ * Shop actions from the UI (src/main/partnerApi.js): accept | reject (manual-acceptance
+ * shops), retry, reprint, cancel (with a reason; online payments are refunded), dismiss_attention.
+ * A job retried or reprinted goes back to the queue and prints through the normal flow.
+ */
 async function jobAction(jobId, action, reason) {
-  if (action !== 'accept' && action !== 'reject') throw new Error('Unknown action');
-  const res = await session.apiFetch(jobPath(jobId), {
-    method: 'POST',
-    body: action === 'reject' ? { action, ...(reason ? { reason: String(reason).slice(0, 200) } : {}) } : { action },
-  });
-  sync(`job ${action}`);
-  return { ok: res.ok, error: res.ok ? undefined : res.data.error || `Request failed (${res.status})` };
+  const result = await partnerApi.jobAction(jobId, action, { reason });
+  if (result.status !== 400) sync(`job ${action}`);
+  return result;
 }
 
 module.exports = { init, start, stop, sync, releaseCurrent, setPaused, jobAction, snapshot, onRunnerStatus };

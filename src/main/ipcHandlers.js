@@ -5,13 +5,18 @@
  * 'api:request', which only allows the partner API paths.
  */
 
-const { ipcMain } = require('electron');
+const fs = require('fs');
+const os = require('os');
+const path = require('path');
+const { ipcMain, shell } = require('electron');
 const session = require('./session');
 const jobSync = require('./jobSync');
 const { openOrderWindow } = require('./orderWindow');
 const { checkForUpdates } = require('./updater');
 const { reportError } = require('./errorReporter');
 const prefs = require('./prefs');
+const { createPartnerApi } = require('./partnerApi');
+const partnerApi = createPartnerApi({ apiFetch: session.apiFetch, apiFetchBuffer: session.apiFetchBuffer });
 
 const API_PATH = /^\/api\/(?:partner|chat)\/[A-Za-z0-9/_.?=&%-]*$/;
 const API_METHODS = new Set(['GET', 'POST', 'PATCH']);
@@ -34,6 +39,16 @@ function on(channel, fn) {
     if (!fromApp(event)) return;
     fn(...args);
   });
+}
+
+/** Writes a poster PDF to a private temp folder; returns its path. */
+async function savePoster(buffer, { code, shopId, size }) {
+  const dir = path.join(os.tmpdir(), 'funprinting-posters');
+  await fs.promises.mkdir(dir, { recursive: true, mode: 0o700 });
+  const label = String(code || shopId || 'shop').replace(/[^A-Za-z0-9_-]/g, '').slice(0, 40) || 'shop';
+  const file = path.join(dir, `FunPrinting-QR-${label}-${String(size).toUpperCase() === 'A5' ? 'A5' : 'A4'}.pdf`);
+  await fs.promises.writeFile(file, buffer, { mode: 0o600 });
+  return file;
 }
 
 function registerIpcHandlers(getMainWindow, { onSignedIn, printService }) {
@@ -96,7 +111,9 @@ function registerIpcHandlers(getMainWindow, { onSignedIn, printService }) {
     return jobSync.snapshot();
   });
 
-  // ── Print again (this computer only, no job status change) ──────────
+  // ── Print again on this computer only (not logged, no job status change) ──
+  // The order window asks the server to reprint (jobs:action 'reprint'); this is the
+  // fallback it offers when the server can't be reached.
   handle('queue:print-again', (order) => {
     const printUrls = Array.isArray(order?.printURLs) ? order.printURLs : [];
     const fileUrls = Array.isArray(order?.fileURLs) && order.fileURLs.length ? order.fileURLs : order?.fileURL ? [order.fileURL] : [];
@@ -121,6 +138,22 @@ function registerIpcHandlers(getMainWindow, { onSignedIn, printService }) {
     const job = { jobId: `local-${Date.now()}`, orderId: String(order.orderId || ''), files };
     printService.runner.runJob(job, {}).catch((err) => reportError(err, { context: { kind: 'print-again' } }));
     return { ok: true, files: files.length };
+  });
+  // ── Shops ────────────────────────────────────────────────────────────
+  handle('shops:list', () => partnerApi.listShops());
+  handle('device:set-shop', (shopId) => partnerApi.setDeviceShop(shopId === null ? null : String(shopId)));
+  // The QR poster is downloaded with the signed-in session (the token never leaves the
+  // main process), saved to a temp file and opened in the system PDF viewer.
+  handle('shops:open-poster', async ({ shopId, size, code } = {}) => {
+    const res = await partnerApi.downloadPoster(String(shopId || ''), String(size || 'a4'));
+    if (!res.ok) return { ok: false, network: res.network, error: res.error };
+    try {
+      const file = await savePoster(res.buffer, { code, shopId, size });
+      const err = await shell.openPath(file);
+      return err ? { ok: false, error: `Saved to ${file}, but it could not be opened: ${err}`, file } : { ok: true, file };
+    } catch (err) {
+      return { ok: false, error: `Could not save the poster: ${err.message}` };
+    }
   });
   // ── Printers ─────────────────────────────────────────────────────────
   handle('printers:list', () => printService.registry.snapshot());

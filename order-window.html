@@ -59,6 +59,13 @@
           <p class="hint">To refuse an order, decline it on the Jobs page; the customer is refunded.</p>
         </div>
       </div>
+      <div class="section hidden" id="job-section">
+        <div class="section-head"><span class="section-title">Print job</span></div>
+        <div class="card card-pad" style="gap:10px">
+          <div id="job-info"></div>
+          <div id="job-actions" style="display:flex;gap:8px;flex-wrap:wrap"></div>
+        </div>
+      </div>
 
       <div id="message"></div>
     </div>
@@ -71,7 +78,7 @@
         </div>
         <div class="actions">
           <button class="btn" id="download-btn"><svg class="icon icon-sm"><use href="#i-download"/></svg>Download</button>
-          <button class="btn btn-primary" id="print-again-btn"><svg class="icon icon-sm"><use href="#i-printer"/></svg>Print again here</button>
+          <button class="btn btn-primary hidden" id="print-again-btn"><svg class="icon icon-sm"><use href="#i-printer"/></svg>Print again</button>
         </div>
       </div>
       <div id="preview" style="flex:1;display:flex"></div>
@@ -84,6 +91,7 @@
   </form></dialog>
   <div class="toasts" id="toasts" aria-live="polite"></div>
 
+  <script src="src/ui/jobTools.js"></script>
   <script src="src/ui/util.js"></script>
   <script src="src/ui/orderWindow.js"></script>
 </body>

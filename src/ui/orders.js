@@ -15,6 +15,19 @@ function statusTone(status) {
   return 'neutral';
 }
 
+/** Shop, print problems and reprints of an order's job, for the Orders table. */
+function jobLine(o) {
+  const job = o.job || {};
+  const shop = o.shopName || job.shopName;
+  const problem = job.needsAttention || job.status === 'failed' ? jobProblemText(job) || 'Needs attention' : '';
+  const reprints = reprintText(job);
+  return (
+    (shop ? `<div class="muted small truncate">${esc(shop)}</div>` : '') +
+    (problem ? `<div class="small truncate" style="color:var(--danger)" title="${esc(problem)}">${esc(problem)}</div>` : '') +
+    (reprints ? `<div class="muted small">${esc(reprints)}</div>` : '')
+  );
+}
+
 function initOrders() {
   const tbody = document.getElementById('orders-tbody');
   const codBox = document.getElementById('orders-cod-pending');
@@ -70,11 +83,7 @@ function initOrders() {
         const next = nextStatuses(o);
         const name = o.originalFileName || o.originalFileNames?.[0] || 'Document';
         const files = o.originalFileNames?.length || 1;
-        const canNoShow =
-          o.paymentMethod === 'cod' &&
-          o.paymentStatus !== 'completed' &&
-          !DONE_STATUSES.has(o.status) &&
-          o.status !== 'pending_cod_approval';
+        const canNoShow = canMarkNoShow(o);
         const slot = o.deliveryOption?.scheduledSlot;
         const action = [
           canBookCourier(o)
@@ -88,7 +97,7 @@ function initOrders() {
           <tr>
             <td><button class="btn btn-plain mono" data-open="${esc(o.orderId)}" title="Open order">${esc(o.orderId)}</button></td>
             <td class="muted">${esc(new Date(o.createdAt).toLocaleDateString())}</td>
-            <td class="truncate" title="${esc(name)}">${esc(name)}${files > 1 ? ` <span class="muted">+${files - 1}</span>` : ''}${printedOn(o) ? `<div class="muted small truncate">Printed on ${esc(printedOn(o))}</div>` : ''}</td>
+            <td class="truncate" title="${esc(name)}">${esc(name)}${files > 1 ? ` <span class="muted">+${files - 1}</span>` : ''}${printedOn(o) ? `<div class="muted small truncate">Printed on ${esc(printedOn(o))}</div>` : ''}${jobLine(o)}</td>
             <td class="truncate">${esc(o.customerInfo?.name || '')}</td>
             <td class="muted">
               ${esc(o.deliveryOption?.partnerDeliveryPoint ? `Point: ${o.deliveryOption.partnerDeliveryPoint}` : fulfilmentLabel(o))}

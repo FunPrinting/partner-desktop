@@ -1,6 +1,7 @@
 /**
- * Order window: summary, customer, file preview, status moves, download and
- * "Print again here" (local only; the order's status does not change).
+ * Order window: summary, customer, file preview, status moves, download, the print
+ * job's tools (Retry / Cancel & refund / Mark handled) and "Print again" (a logged
+ * server reprint; printing on this computer only is offered if the server can't be reached).
  */
 (function orderWindow() {
   const $ = (id) => document.getElementById(id);
@@ -66,6 +67,8 @@
       ['Order total', typeof order.amount === 'number' ? money(order.amount, 2) : ''],
       ['Your share', typeof order.amount === 'number' ? money(partnerShare(order), 2) : ''],
       ['Printed on', printedOn(order)],
+      ['Printed again', Number(order.job?.reprintCount) > 0 ? `${order.job.reprintCount}×` : ''],
+      ['Shop', order.shopName || order.job?.shopName],
     ]);
     const d = order.deliveryOption || {};
     const how = fulfilmentOf(order);
@@ -92,7 +95,7 @@
         <button class="btn" data-cod="decline">Decline COD</button>
         <button class="btn btn-primary" data-cod="approve">${icon('check', 'icon-sm')}Approve &amp; Print</button>`;
     } else {
-      const canNoShow = order.paymentMethod === 'cod' && order.paymentStatus !== 'completed' && !['completed', 'cancelled', 'refunded'].includes(order.status);
+      const canNoShow = canMarkNoShow(order);
       const primary = canBookCourier(order)
         ? `<button class="btn btn-primary" data-book="1">${icon('truck', 'icon-sm')}Book courier pickup</button>`
         : next.length
@@ -100,8 +103,56 @@
           : `<p class="muted">${how === 'courier' && order.shiprocket?.awbCode ? 'The courier collects it from your shop. Tracking updates the status.' : 'Nothing more to do for this order.'}</p>`;
       $('status-actions').innerHTML = primary + (canNoShow ? ` <button class="btn btn-danger" data-cod="no_show">Mark No-Show</button>` : '');
     }
+    renderJob();
     renderPreview();
   }
+
+  const JOB_STATUS_LABEL = { pending_acceptance: 'Waiting for your OK', queued: 'Waiting to print', claimed: 'Starting', printing: 'Printing', printed: 'Printed', failed: 'Failed', cancelled: 'Cancelled' };
+
+  function renderJob() {
+    const job = order.job;
+    $('job-section').classList.toggle('hidden', !job);
+    $('print-again-btn').classList.toggle('hidden', !canReprintOrder(order));
+    if (!job) return;
+    const problem = jobProblemText(job);
+    $('job-info').innerHTML =
+      kv([
+        ['Status', JOB_STATUS_LABEL[job.status] || job.status],
+        ['Printed again', reprintText(job)],
+      ]) +
+      (job.needsAttention ? banner('danger', 'Needs attention', problem) : problem ? `<p class="hint" style="color:var(--danger)">${esc(problem)}</p>` : '');
+    $('job-actions').innerHTML = jobActionsFor(job)
+      .filter((a) => a !== 'reprint') // the Print again button above the preview
+      .map((a) => `<button class="btn ${a === 'cancel' ? 'btn-danger' : a === 'retry' ? 'btn-primary' : ''}" data-job-action="${esc(a)}">${esc(JOB_ACTION_LABEL[a])}</button>`)
+      .join('');
+  }
+
+  /** Applies the job returned by a job action to this window. */
+  function applyJob(job) {
+    if (job && typeof job === 'object') order = { ...order, job: { ...order.job, ...job } };
+    render();
+  }
+
+  $('job-actions').addEventListener('click', async (e) => {
+    const b = e.target.closest('[data-job-action]');
+    if (!b || !order?.job?.jobId) return;
+    const action = b.dataset.jobAction;
+    let reason;
+    if (action === 'cancel') {
+      reason = await askCancelReason({ ...order.job, orderId: order.orderId }, order.paymentMethod);
+      if (reason === null) return;
+    }
+    setBusy(b, true);
+    const result = await window.electronAPI.jobAction(order.job.jobId, action, reason);
+    setBusy(b, false);
+    if (!result.ok) {
+      await ask({ title: 'Could not do that', message: result.error || 'Please try again.', cancel: null });
+      return;
+    }
+    toast({ retry: 'The job is back in the print queue.', cancel: cancelResultText(result, order.paymentMethod), dismiss_attention: 'Marked as handled.' }[action] || 'Done.');
+    if (action === 'cancel' && result.cancelled) order = { ...order, status: 'cancelled' };
+    applyJob(result.job);
+  });
 
   $('doc-files').addEventListener('click', (e) => {
     const b = e.target.closest('[data-file]');
@@ -126,13 +177,40 @@
     }
   });
 
+  // Print again: the server logs the reprint and puts the job back in the shop's queue,
+  // so it prints through the normal job flow. Printing on this computer only is offered
+  // just when the server can't be reached.
   $('print-again-btn').addEventListener('click', async () => {
-    if (!order) return;
-    const go = await ask({ title: 'Print this order again here?', message: 'All its files go to this computer\'s printer. The order\'s status does not change.', ok: 'Print again' });
-    if (!go) return;
-    const result = await window.electronAPI.printAgain(order);
-    if (result.ok) toast(`Sent ${result.files} file(s) to the printer.`);
-    else await ask({ title: 'Could not print', message: result.error, cancel: null });
+    if (!order || !canReprintOrder(order)) return;
+    const btn = $('print-again-btn');
+    const reason = await ask({
+      title: 'Print this order again?',
+      message: 'It goes back to your shop\'s print queue and prints like a new job. The reprint is logged; the order\'s status does not change.',
+      ok: 'Print again',
+      input: { label: 'Reason (optional)', placeholder: 'e.g. Paper jam, pages smudged' },
+    });
+    if (reason === null) return;
+    setBusy(btn, true);
+    const result = await window.electronAPI.jobAction(order.job.jobId, 'reprint', reason || undefined);
+    setBusy(btn, false);
+    if (result.ok) {
+      toast('Sent to the print queue. It prints shortly.');
+      applyJob(result.job);
+      return;
+    }
+    if (!isNetworkFailure(result)) {
+      await ask({ title: 'Could not print again', message: result.error || 'Please try again.', cancel: null });
+      return;
+    }
+    const local = await ask({
+      title: 'Can\'t reach FunPrinting',
+      message: 'The reprint could not be sent to the server. You can print the files on this computer\'s printer instead; this reprint will not be logged or shown on your other devices.',
+      ok: 'Print on this computer',
+    });
+    if (!local) return;
+    const printed = await window.electronAPI.printAgain(order);
+    if (printed.ok) toast(`Printing ${printed.files} file(s) on this computer only (not logged).`);
+    else await ask({ title: 'Could not print', message: printed.error, cancel: null });
   });
 
   $('download-btn').addEventListener('click', () => {

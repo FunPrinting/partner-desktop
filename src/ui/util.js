@@ -241,13 +241,37 @@ async function codActionFor(order, action, reason) {
     return null;
   }
   toast(
-    action === 'approve'
-      ? `COD #${order.orderId} approved & queued to print.`
-      : action === 'no_show'
-        ? `Order #${order.orderId} marked No-Show.`
-        : `COD request #${order.orderId} declined.`
+    {
+      approve: `COD #${order.orderId} approved & queued to print.`,
+      no_show: `Order #${order.orderId} marked No-Show.`,
+      mark_collected: `Order #${order.orderId}: cash received, order collected.`,
+    }[action] || `COD request #${order.orderId} declined.`
   );
   return result.data.order || order;
+}
+
+/** A COD no-show can be marked once the prints are ready to collect and the cash is still due (server rule). */
+function canMarkNoShow(order) {
+  return order?.paymentMethod === 'cod' && order.paymentStatus !== 'completed' && ['printed', 'ready_for_pickup'].includes(order.status);
+}
+
+/** Asks for the reason to cancel a job (3-200 characters, required). Resolves null when the user keeps the order. */
+async function askCancelReason(job, paymentMethod = job?.paymentMethod) {
+  const number = job?.deliveryNumber || job?.orderId || '';
+  let message = `${cancelExplanation(paymentMethod)} The order will not be printed.`;
+  for (;;) {
+    const reason = await ask({
+      title: `Cancel order${number ? ` #${number}` : ''}?`,
+      message,
+      ok: 'Cancel order',
+      cancel: 'Keep order',
+      danger: true,
+      input: { label: 'Reason (required)', placeholder: 'e.g. Printer broken, cannot print today' },
+    });
+    if (reason === null) return null;
+    if (reason.length >= 3) return reason.slice(0, 200);
+    message = `Type a reason of at least 3 characters. ${cancelExplanation(paymentMethod)}`;
+  }
 }
 
 /** "Front desk PC · HP LaserJet", or '' if not printed yet. */

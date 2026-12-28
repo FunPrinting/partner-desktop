@@ -32,7 +32,7 @@ function initJobs() {
             <div class="job-head">
               <span class="job-id">#${esc(job.deliveryNumber || job.orderId)}</span>
               ${pill(badge, tone === 'neutral' ? 'neutral' : tone)}
-              <span class="job-meta">${esc(job.deliveryType === 'delivery' ? 'Delivery' : 'Pickup')} · ${esc(timeAgo(job.createdAt))}</span>
+              <span class="job-meta">${esc(job.deliveryType === 'delivery' ? 'Delivery' : 'Pickup')} · ${esc(timeAgo(job.createdAt))}${job.shopName ? ` · ${esc(job.shopName)}` : ''}</span>
             </div>
             ${fileLine(job.files)}
             ${note}
@@ -40,6 +40,29 @@ function initJobs() {
           ${actions ? `<div class="job-actions">${actions}</div>` : ''}
         </div>
       </div>`;
+  }
+
+  /** Problem details (last error, failures, reprints) for a job card. */
+  function problemNote(job) {
+    const problem = jobProblemText(job);
+    const reprints = reprintText(job);
+    return (
+      (job.needsAttention ? `<div class="job-note job-attention">${icon('alert', 'icon-sm')}Needs attention</div>` : '') +
+      (problem ? `<div class="job-note" style="color:var(--danger)">${esc(problem)}</div>` : '') +
+      (reprints ? `<div class="job-meta">${esc(reprints)}</div>` : '')
+    );
+  }
+
+  /** Retry / Cancel & refund / Mark handled buttons (src/ui/jobTools.js decides which). */
+  function toolButtons(job) {
+    const off = busy.has(job.jobId) ? 'disabled' : '';
+    return jobActionsFor(job, { currentJobId: snapshot?.current?.jobId })
+      .filter((a) => a !== 'reprint') // printed jobs are reprinted from the order window
+      .map((a) => {
+        const cls = a === 'cancel' ? 'btn btn-danger' : a === 'retry' ? 'btn btn-primary' : 'btn';
+        return `<button ${off} class="${cls}" data-action="${esc(a)}" data-job="${esc(job.jobId)}">${esc(JOB_ACTION_LABEL[a])}</button>`;
+      })
+      .join('');
   }
 
   function section(title, html, foot = '') {
@@ -108,14 +131,15 @@ function initJobs() {
     const waitingHtml = waiting
       .map((j) =>
         jobCard(j, {
-          tone: j.status === 'failed' ? 'danger' : 'neutral',
-          badge: j.status === 'failed' ? 'Failed, will retry' : 'Waiting',
-          note: j.lastError ? `<div class="job-note" style="color:var(--danger)">${esc(j.lastError)}</div>` : '',
+          tone: j.status === 'failed' || j.needsAttention ? 'danger' : 'neutral',
+          badge: j.needsAttention ? 'Needs attention' : j.status === 'failed' ? 'Failed' : 'Waiting',
+          note: problemNote(j),
+          actions: toolButtons(j),
         })
       )
       .join('');
 
-    const elsewhereHtml = elsewhere.map((j) => jobCard(j, { tone: 'info', badge: 'On another device' })).join('');
+    const elsewhereHtml = elsewhere.map((j) => jobCard(j, { tone: j.needsAttention ? 'danger' : 'info', badge: 'On another device', note: problemNote(j), actions: toolButtons(j) })).join('');
 
     const html =
       section('Needs your OK', pendingHtml) + section('Waiting to print', waitingHtml) + section('On other devices', elsewhereHtml, 'Another computer or phone of your shop is printing these.');
@@ -132,7 +156,12 @@ function initJobs() {
     if (!btn) return;
     const jobId = btn.dataset.job;
     const action = btn.dataset.action;
+    const job = (snapshot?.jobs || []).find((j) => j.jobId === jobId) || { jobId };
     let reason;
+    if (action === 'cancel') {
+      reason = await askCancelReason(job);
+      if (reason === null) return;
+    }
     if (action === 'reject') {
       reason = await ask({
         title: 'Decline this order?',
@@ -148,8 +177,18 @@ function initJobs() {
     render();
     const result = await window.electronAPI.jobAction(jobId, action, reason || undefined);
     busy.delete(jobId);
-    if (!result.ok) await ask({ title: `Could not ${action === 'accept' ? 'accept' : 'decline'} the order`, message: result.error, cancel: null });
-    else toast(action === 'accept' ? 'Order accepted. It will print shortly.' : 'Order declined. The customer is being refunded.');
+    const verb = { accept: 'accept the order', reject: 'decline the order', retry: 'retry the job', cancel: 'cancel the order', dismiss_attention: 'mark the job handled' }[action] || 'do that';
+    if (!result.ok) await ask({ title: `Could not ${verb}`, message: result.error || 'Please try again.', cancel: null });
+    else
+      toast(
+        {
+          accept: 'Order accepted. It will print shortly.',
+          reject: 'Order declined. The customer is being refunded.',
+          retry: 'The job is back in the print queue.',
+          cancel: cancelResultText(result, job.paymentMethod),
+          dismiss_attention: 'Marked as handled.',
+        }[action] || 'Done.'
+      );
     render();
   });
 

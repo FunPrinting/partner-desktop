@@ -32,13 +32,19 @@ contextBridge.exposeInMainWorld('electronAPI', {
   // Print jobs
   getJobs: () => ipcRenderer.invoke('jobs:get'),
   syncJobs: () => ipcRenderer.invoke('jobs:sync'),
+  // accept | reject | retry | reprint | cancel (reason required) | dismiss_attention
   jobAction: (jobId, action, reason) => ipcRenderer.invoke('jobs:action', { jobId, action, reason }),
   setPaused: (paused) => ipcRenderer.invoke('jobs:set-paused', paused),
   onJobsChanged: (cb) => listen('jobs-changed', cb),
   onPrintStatus: (cb) => listen('print_status', cb),
 
-  // Print again, printers
+  // Print again on this computer only: the fallback when the server can't be reached
   printAgain: (order) => ipcRenderer.invoke('queue:print-again', order),
+  // Shops: list, this computer's shop, QR poster (opened in the system PDF viewer)
+  listShops: () => ipcRenderer.invoke('shops:list'),
+  setDeviceShop: (shopId) => ipcRenderer.invoke('device:set-shop', shopId),
+  openShopPoster: (shopId, size, code) => ipcRenderer.invoke('shops:open-poster', { shopId, size, code }),
+  // Printers
   getPrinters: () => ipcRenderer.invoke('printers:list'),
   refreshPrinters: () => ipcRenderer.invoke('printers:refresh'),
   testPrinter: (id) => ipcRenderer.invoke('printers:test', id),
