@@ -1,8 +1,11 @@
 'use strict';
 /**
- * The partner web API calls for job actions, shops and the device's shop, in one place
- * so they are easy to adjust when the server changes (FunPrinting-Web
- * /api/partner/v1/jobs/[jobId], /api/partner/shops, /api/partner/devices/self).
+ * The partner web API calls for job actions, shops, the device's shop and address
+ * search, in one place so they are easy to adjust when the server changes (FunPrinting-Web
+ * /api/partner/v1/jobs/[jobId], /api/partner/shops, /api/partner/devices/self,
+ * /api/geo/geocode, /api/geo/reverse-geocode). Address search goes through our server,
+ * which caches and rate-limits the OpenStreetMap geocoders (Nominatim does not allow
+ * direct use by every app install).
  *
  * `apiFetch` and `apiFetchBuffer` come from session.js (authenticated, host failover);
  * they are passed in so this module has no Electron dependency and can be tested.
@@ -53,6 +56,48 @@ function posterRequest(shopId, size = 'a4') {
   const s = String(size).toLowerCase();
   if (!POSTER_SIZES.has(s)) throw new Error('Poster size must be A4 or A5');
   return { method: 'GET', path: `/api/partner/shops/${encodeURIComponent(shopId)}/poster?size=${s}` };
+}
+
+const MAX_QUERY = 200;
+const MAX_RESULTS = 10;
+
+/** GET /api/geo/geocode?q=: search text is trimmed, 2-200 characters, URL-encoded. */
+function geocodeRequest(q) {
+  const text = typeof q === 'string' ? q.trim().replace(/\s+/g, ' ') : '';
+  if (text.length < 2) throw new Error('Type at least 2 characters to search');
+  if (text.length > MAX_QUERY) throw new Error(`Search text is too long (${MAX_QUERY} characters at most)`);
+  return { method: 'GET', path: `/api/geo/geocode?q=${encodeURIComponent(text)}` };
+}
+
+function validLatLng(lat, lng) {
+  return Number.isFinite(lat) && Number.isFinite(lng) && Math.abs(lat) <= 90 && Math.abs(lng) <= 180;
+}
+
+/** GET /api/geo/reverse-geocode?lat&lng (6 decimals, about 10 cm). */
+function reverseGeocodeRequest(lat, lng) {
+  const la = Number(lat);
+  const ln = Number(lng);
+  if (typeof lat === 'string' && !lat.trim()) throw new Error('Unknown location');
+  if (typeof lng === 'string' && !lng.trim()) throw new Error('Unknown location');
+  if (lat === null || lng === null || !validLatLng(la, ln)) throw new Error('Unknown location');
+  return { method: 'GET', path: `/api/geo/reverse-geocode?lat=${la.toFixed(6)}&lng=${ln.toFixed(6)}` };
+}
+
+const str = (v, max) => (typeof v === 'string' ? v.trim().slice(0, max) : '');
+
+/** One geocoder result as the window gets it, or null when it has no usable position. */
+function cleanPlace(r) {
+  if (!r || typeof r !== 'object') return null;
+  const lat = Number(r.lat);
+  const lng = Number(r.lng);
+  if (!validLatLng(lat, lng)) return null;
+  const a = r.address && typeof r.address === 'object' ? r.address : {};
+  return {
+    label: str(r.label, 300),
+    lat,
+    lng,
+    address: { street: str(a.street, 200), city: str(a.city, 100), state: str(a.state, 100), zipCode: str(a.zipCode, 20) },
+  };
 }
 
 function isPdf(buffer) {
@@ -131,7 +176,46 @@ function createPartnerApi({ apiFetch, apiFetchBuffer }) {
     return { ok: true, status: res.status, buffer: res.buffer };
   }
 
-  return { jobAction, listShops, setDeviceShop, downloadPoster };
+  /** Address search: { ok, results: [{ label, lat, lng, address }] }. */
+  async function geocode(q) {
+    let req;
+    try {
+      req = geocodeRequest(q);
+    } catch (err) {
+      return { ok: false, status: 400, error: err.message };
+    }
+    const res = await call(apiFetch, req);
+    if (!res.ok || res.data?.success === false) return failure(res, 'Search failed');
+    const results = (Array.isArray(res.data?.results) ? res.data.results : []).map(cleanPlace).filter(Boolean).slice(0, MAX_RESULTS);
+    return { ok: true, status: res.status, results };
+  }
+
+  /** The address at a map pin: { ok, result: { label, lat, lng, address } | null }. */
+  async function reverseGeocode(lat, lng) {
+    let req;
+    try {
+      req = reverseGeocodeRequest(lat, lng);
+    } catch (err) {
+      return { ok: false, status: 400, error: err.message };
+    }
+    const res = await call(apiFetch, req);
+    if (!res.ok || res.data?.success === false) return failure(res, 'Could not look up the address');
+    return { ok: true, status: res.status, result: cleanPlace(res.data?.result) };
+  }
+
+  return { jobAction, listShops, setDeviceShop, downloadPoster, geocode, reverseGeocode };
 }
 
-module.exports = { createPartnerApi, jobActionRequest, shopsRequest, deviceShopRequest, posterRequest, jobPath, isPdf, JOB_ACTIONS };
+module.exports = {
+  createPartnerApi,
+  jobActionRequest,
+  shopsRequest,
+  deviceShopRequest,
+  posterRequest,
+  geocodeRequest,
+  reverseGeocodeRequest,
+  cleanPlace,
+  jobPath,
+  isPdf,
+  JOB_ACTIONS,
+};

@@ -11,8 +11,7 @@ function initShop() {
   const $ = (id) => document.getElementById(id);
   let partner = null;
   let dirty = false;
-  let map = null;
-  let marker = null;
+  let map = null; // src/ui/shopMap.mjs (MapLibre), once the Shop page has opened
 
   function setDirty(v) {
     dirty = v;
@@ -138,17 +137,15 @@ function initShop() {
       const lat = parseFloat(next.card.querySelector('.dp-lat').value);
       const lng = parseFloat(next.card.querySelector('.dp-lng').value);
       if (map && !isNaN(lat) && !isNaN(lng)) {
-        marker.setLatLng([lat, lng]);
-        map.setView([lat, lng], Math.max(map.getZoom(), 15));
+        map.movePin(lat, lng);
+        map.center(lat, lng, Math.max(map.getZoom(), 15));
       }
       toast(`Map clicks now update "${next.nameEl.value.trim() || 'this pickup point'}". Click "Done" when finished.`);
       $('shop-map')?.scrollIntoView({ behavior: 'smooth', block: 'center' });
     } else {
       const lat = parseFloat($('set-lat').value);
       const lng = parseFloat($('set-lng').value);
-      if (map && !isNaN(lat) && !isNaN(lng)) {
-        marker.setLatLng([lat, lng]);
-      }
+      if (map && !isNaN(lat) && !isNaN(lng)) map.movePin(lat, lng);
     }
     document.querySelectorAll('#dp-container .dp-pick').forEach((btn) => {
       const isMe = activePinTarget && btn.closest('.dp') === activePinTarget.card;
@@ -247,6 +244,13 @@ function initShop() {
   });
 
   // ── Map ─────────────────────────────────────────────────────────────
+  // MapLibre + OpenFreeMap tiles (src/ui/shopMap.mjs). Address search and the address
+  // of a dropped pin go through the FunPrinting API (electronAPI.geocode / reverseGeocode),
+  // which caches the OpenStreetMap geocoders; the window never calls them directly.
+
+  const DEFAULT_CENTER = [28.6139, 77.209];
+  let mapLoading = null;
+  let shopsOnMap = [];
 
   function setPin(lat, lng, zoom) {
     const fLat = Number(lat).toFixed(6);
@@ -259,51 +263,131 @@ function initShop() {
       $('set-lng').value = fLng;
     }
     if (map) {
-      marker.setLatLng([lat, lng]);
-      map.setView([lat, lng], zoom || map.getZoom());
+      map.movePin(Number(lat), Number(lng));
+      map.center(Number(lat), Number(lng), zoom || map.getZoom());
     }
   }
 
-  function initMap() {
-    if (map || typeof L === 'undefined') return;
-    // Leaflet looks for its marker images next to its own script
-    L.Icon.Default.imagePath = 'node_modules/leaflet/dist/images/';
-    map = L.map('shop-map').setView([28.6139, 77.209], 13);
-    L.tileLayer('https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png', { attribution: '&copy; OpenStreetMap', maxZoom: 19 }).addTo(map);
-    marker = L.marker([28.6139, 77.209], { draggable: true, keyboard: true, title: 'Shop location' }).addTo(map);
-    map.on('click', (e) => {
-      setPin(e.latlng.lat, e.latlng.lng);
-      setDirty(true);
-    });
-    marker.on('dragend', () => {
-      const p = marker.getLatLng();
-      setPin(p.lat, p.lng);
-      setDirty(true);
-    });
-    const follow = () => {
-      const lat = parseFloat($('set-lat').value);
-      const lng = parseFloat($('set-lng').value);
-      if (!isNaN(lat) && !isNaN(lng)) {
-        marker.setLatLng([lat, lng]);
-        map.setView([lat, lng]);
-      }
-    };
-    $('set-lat').addEventListener('input', follow);
-    $('set-lng').addEventListener('input', follow);
+  // ── Address of the pin: offer to fill the empty address fields ──
+  const ADDRESS_FIELDS = [
+    ['street', 'set-street'],
+    ['city', 'set-city'],
+    ['state', 'set-state'],
+    ['zipCode', 'set-zip'],
+  ];
+  let offered = null; // the address on offer
+  let lookupSeq = 0;
+
+  function hideAddressOffer() {
+    offered = null;
+    $('map-address-offer').classList.add('hidden');
   }
 
+  /** Offer only what would fill an empty field; what the user typed is never replaced. */
+  function offerAddress(place) {
+    const fills = ADDRESS_FIELDS.filter(([key, id]) => place?.address?.[key] && !$(id).value.trim());
+    if (!fills.length) return hideAddressOffer();
+    offered = place.address;
+    $('map-address-text').textContent = `Address here: ${place.label || fills.map(([k]) => place.address[k]).join(', ')}`;
+    $('map-address-offer').classList.remove('hidden');
+  }
+
+  $('map-address-fill').addEventListener('click', () => {
+    if (!offered) return;
+    let n = 0;
+    for (const [key, id] of ADDRESS_FIELDS) {
+      if (offered[key] && !$(id).value.trim()) {
+        $(id).value = offered[key];
+        n++;
+      }
+    }
+    hideAddressOffer();
+    if (n) {
+      setDirty(true);
+      toast(`Filled ${n} empty address field${n === 1 ? '' : 's'}. Check them before saving.`);
+    }
+  });
+  $('map-address-dismiss').addEventListener('click', hideAddressOffer);
+
+  async function lookUpAddress(lat, lng) {
+    if (activePinTarget) return; // delivery points have no address fields
+    if (!ADDRESS_FIELDS.some(([, id]) => !$(id).value.trim())) return hideAddressOffer();
+    const seq = ++lookupSeq;
+    const res = await window.electronAPI.reverseGeocode(lat, lng).catch(() => null);
+    if (seq !== lookupSeq || activePinTarget) return; // the pin moved again
+    if (res?.ok && res.result) offerAddress(res.result);
+    else hideAddressOffer();
+  }
+
+  /** The user put the pin somewhere (click, drag, My location). */
+  function pinDropped(lat, lng, zoom) {
+    setPin(lat, lng, zoom);
+    setDirty(true);
+    lookUpAddress(lat, lng);
+  }
+
+  function showMapProblem(message) {
+    const box = $('shop-map');
+    box.innerHTML = '';
+    const p = document.createElement('p');
+    p.className = 'hint map-problem';
+    p.textContent = message;
+    box.appendChild(p);
+  }
+
+  /** Loads MapLibre (local files) the first time the Shop page opens. Resolves to the map or null. */
+  function initMap() {
+    if (map) return Promise.resolve(map);
+    if (mapLoading) return mapLoading;
+    const lat = parseFloat($('set-lat').value);
+    const lng = parseFloat($('set-lng').value);
+    const center = !isNaN(lat) && !isNaN(lng) ? [lat, lng] : DEFAULT_CENTER;
+    mapLoading = import('./shopMap.mjs')
+      .then(({ createShopMap }) => {
+        map = createShopMap($('shop-map'), { center, zoom: 13, onPick: (la, ln) => pinDropped(la, ln) });
+        map.setShops(shopsOnMap);
+        return map;
+      })
+      .catch((err) => {
+        console.error('Shop map failed to load:', err);
+        // Usually no WebGL (graphics driver); the latitude and longitude boxes still work
+        showMapProblem('The map could not be shown on this computer. Type the latitude and longitude instead.');
+        return null;
+      })
+      .finally(() => {
+        mapLoading = null;
+      });
+    return mapLoading;
+  }
+
+  const follow = () => {
+    const lat = parseFloat($('set-lat').value);
+    const lng = parseFloat($('set-lng').value);
+    if (map && !isNaN(lat) && !isNaN(lng) && !activePinTarget) {
+      map.movePin(lat, lng);
+      map.center(lat, lng);
+    }
+  };
+  $('set-lat').addEventListener('input', follow);
+  $('set-lng').addEventListener('input', follow);
+
+  // Search only on Enter or the button (no search-as-you-type: Nominatim's usage policy)
   async function searchPlace() {
     const q = $('map-search').value.trim();
     if (!q) return;
+    if (q.length < 2) return toast('Type at least 2 characters to search.');
     const btn = $('map-search-btn');
     setBusy(btn, true);
     try {
-      const res = await fetch(`https://nominatim.openstreetmap.org/search?format=json&limit=1&q=${encodeURIComponent(q)}`);
-      const data = await res.json();
-      if (data && data.length) {
-        setPin(parseFloat(data[0].lat), parseFloat(data[0].lon), 15);
+      const res = await window.electronAPI.geocode(q);
+      if (res?.ok && res.results.length) {
+        const place = res.results[0];
+        setPin(place.lat, place.lng, 16);
         setDirty(true);
-      } else toast('Place not found.');
+        toast(place.label ? `Found: ${place.label}. Drag the pin to your entrance.` : 'Found. Drag the pin to your entrance.');
+        if (!activePinTarget) offerAddress(place);
+      } else if (res?.ok) toast('Place not found. Try a nearby landmark or the city name.');
+      else toast(res?.network ? 'Search failed. Check your connection.' : res?.error || 'Search failed. Please try again.');
     } catch {
       toast('Search failed. Check your connection.');
     } finally {
@@ -318,15 +402,16 @@ function initShop() {
     }
   });
 
+  // My location: the computer's location service first, then an approximate
+  // location from the internet connection (ipwho.is)
   $('locate-me-btn').addEventListener('click', () => {
     const btn = $('locate-me-btn');
     setBusy(btn, true, 'Locating');
     const ipFallback = async () => {
       try {
         const data = await (await fetch('https://ipwho.is/')).json();
-        if (data && data.success) {
-          setPin(data.latitude, data.longitude, 15);
-          setDirty(true);
+        if (data && data.success && Number.isFinite(data.latitude) && Number.isFinite(data.longitude)) {
+          pinDropped(data.latitude, data.longitude, 15);
           toast('Approximate location from your internet connection. Drag the pin to adjust.');
         } else toast('Could not find your location. Click the map instead.');
       } catch {
@@ -338,8 +423,7 @@ function initShop() {
     if (!navigator.geolocation) return ipFallback();
     navigator.geolocation.getCurrentPosition(
       (pos) => {
-        setPin(pos.coords.latitude, pos.coords.longitude, 16);
-        setDirty(true);
+        pinDropped(pos.coords.latitude, pos.coords.longitude, 16);
         setBusy(btn, false);
       },
       () => ipFallback(),
@@ -455,10 +539,19 @@ function initShop() {
   const qrList = $('shop-qr-list');
   let qrShops = [];
 
+  /** A shop's address (an object from the API: street, city, …) as one line. */
+  function shopAddress(a) {
+    if (!a) return '';
+    if (typeof a === 'string') return a;
+    return [a.street, a.city, a.state, a.zipCode].filter((v) => typeof v === 'string' && v.trim()).join(', ');
+  }
+
   async function loadShopQr() {
     const res = await window.electronAPI.listShops();
     if (!res.ok) return;
     qrShops = res.shops;
+    shopsOnMap = qrShops;
+    map?.setShops(qrShops);
     $('shop-qr-section').classList.toggle('hidden', qrShops.length === 0);
     qrList.innerHTML = qrShops
       .map(
@@ -466,7 +559,7 @@ function initShop() {
           ${icon('store')}
           <div class="row-main">
             <div class="row-title">${esc(sh.name || 'Shop')}${sh.isActive === false ? ` ${pill('Inactive')}` : ''}</div>
-            <div class="row-sub">${sh.code ? `Code <span class="mono">${esc(sh.code)}</span>` : ''}${sh.address ? `${sh.code ? ' · ' : ''}${esc(sh.address)}` : ''}</div>
+            <div class="row-sub">${[sh.code ? `Code <span class="mono">${esc(sh.code)}</span>` : '', esc(shopAddress(sh.address))].filter(Boolean).join(' · ')}</div>
           </div>
           <div class="actions">
             <button type="button" class="btn" data-poster="${esc(sh._id)}" data-size="a4" title="Download the QR poster (A4) and open it">${icon('download', 'icon-sm')}QR poster A4</button>
@@ -501,9 +594,12 @@ function initShop() {
     bannerBox.innerHTML = partner.isActive ? '' : banner('info', 'Waiting for approval', 'FunPrinting is reviewing your shop. You can take orders once it is approved.');
     populate(partner);
     setDirty(false);
-    initMap();
+    hideAddressOffer();
+    const m = await initMap();
+    if (!m) return;
+    // The page may have been hidden while the map was made: size it to its box now
     setTimeout(() => {
-      map.invalidateSize();
+      m.resize();
       const lat = parseFloat($('set-lat').value);
       const lng = parseFloat($('set-lng').value);
       if (!isNaN(lat) && !isNaN(lng)) setPin(lat, lng, 15);

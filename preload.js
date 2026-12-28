@@ -44,6 +44,9 @@ contextBridge.exposeInMainWorld('electronAPI', {
   listShops: () => ipcRenderer.invoke('shops:list'),
   setDeviceShop: (shopId) => ipcRenderer.invoke('device:set-shop', shopId),
   openShopPoster: (shopId, size, code) => ipcRenderer.invoke('shops:open-poster', { shopId, size, code }),
+  // Address search for the Shop page map, through the FunPrinting API: { ok, results } / { ok, result }
+  geocode: (q) => ipcRenderer.invoke('geo:geocode', String(q ?? '')),
+  reverseGeocode: (lat, lng) => ipcRenderer.invoke('geo:reverse-geocode', { lat: Number(lat), lng: Number(lng) }),
   // Printers
   getPrinters: () => ipcRenderer.invoke('printers:list'),
   refreshPrinters: () => ipcRenderer.invoke('printers:refresh'),

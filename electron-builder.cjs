@@ -87,6 +87,10 @@ function createConfig(env = process.env) {
       '!.github/**',
       '!dist/**',
       '!electron-builder.cjs',
+      // MapLibre: the window loads only dist/maplibre-gl.mjs, its worker and its CSS
+      '!node_modules/maplibre-gl/{src,build}/**',
+      '!node_modules/maplibre-gl/dist/*-dev.mjs',
+      '!node_modules/maplibre-gl/dist/*.{map,d.ts}',
     ],
     asarUnpack: ['native/fp-print/fp-print.node', 'native/fp-print/pdfium.dll'],
     linux: { target: ['AppImage'], category: 'Utility', icon: 'build/icons' },

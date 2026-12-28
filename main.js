@@ -7,6 +7,7 @@
  *   src/main/tokenStore.js    tokens encrypted with the OS keychain
  *   src/main/connection.js    socket to the relay (change notifications only)
  *   src/main/jobSync.js       print jobs from the API -> local print queue
+ *   src/main/pollScheduler.js the 20 s fallback job poll (single-flight, backoff)
  *   src/main/errorReporter.js errors -> web app error log
  *   src/main/ipcHandlers.js   IPC for the windows
  *   src/main/window.js, orderWindow.js, updater.js, tray.js

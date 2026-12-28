@@ -2,10 +2,10 @@
 <html lang="en">
 <head>
   <meta charset="UTF-8">
-  <meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data: https://*.tile.openstreetmap.org; connect-src https://nominatim.openstreetmap.org https://ipwho.is">
+  <meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data: https://tiles.openfreemap.org; connect-src https://tiles.openfreemap.org https://ipwho.is; worker-src 'self'">
   <meta name="viewport" content="width=device-width, initial-scale=1.0">
   <title>FunPrinting Partner</title>
-  <link rel="stylesheet" href="node_modules/leaflet/dist/leaflet.css">
+  <link rel="stylesheet" href="node_modules/maplibre-gl/dist/maplibre-gl.css">
   <link rel="stylesheet" href="src/ui/styles.css">
 </head>
 <body>
@@ -661,13 +661,21 @@
             <div class="section">
               <div class="section-head"><span class="section-title">Location</span>
                 <div class="actions">
-                  <input type="text" id="map-search" class="input input-sm" style="width:200px" placeholder="Search a place" aria-label="Search a place">
+                  <input type="text" id="map-search" class="input input-sm" style="width:200px" placeholder="Search a place, press Enter" aria-label="Search a place (press Enter)">
                   <button type="button" id="map-search-btn" class="btn btn-plain">Search</button>
                   <button type="button" id="locate-me-btn" class="btn btn-plain"><svg class="icon icon-sm"><use href="#i-pin"/></svg>My location</button>
                 </div>
               </div>
               <div class="card card-pad">
-                <div id="shop-map" class="map"></div>
+                <div id="shop-map" class="map" aria-label="Map of your shop's location"></div>
+                <div id="map-address-offer" class="map-offer hidden" role="status">
+                  <span id="map-address-text"></span>
+                  <span class="map-offer-actions">
+                    <button type="button" id="map-address-fill" class="btn btn-sm">Fill empty address fields</button>
+                    <button type="button" id="map-address-dismiss" class="btn btn-plain btn-sm">Not now</button>
+                  </span>
+                  <span class="map-offer-credit">Address search by OpenStreetMap</span>
+                </div>
                 <div class="grid-2">
                   <div class="field"><label for="set-lat">Latitude</label><input class="input" type="number" step="any" id="set-lat"></div>
                   <div class="field"><label for="set-lng">Longitude</label><input class="input" type="number" step="any" id="set-lng"></div>
@@ -808,7 +816,6 @@
   </form></dialog>
   <div class="toasts" id="toasts" aria-live="polite"></div>
 
-  <script src="node_modules/leaflet/dist/leaflet.js"></script>
   <script src="src/ui/jobTools.js"></script>
   <script src="src/ui/util.js"></script>
   <script src="src/ui/orderCache.js"></script>

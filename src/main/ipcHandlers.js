@@ -155,6 +155,11 @@ function registerIpcHandlers(getMainWindow, { onSignedIn, printService }) {
       return { ok: false, error: `Could not save the poster: ${err.message}` };
     }
   });
+  // ── Address search (Shop page map) ───────────────────────────────────
+  // Through the signed-in session to our server (cached there), never straight to Nominatim
+  handle('geo:geocode', (q) => partnerApi.geocode(typeof q === 'string' ? q : ''));
+  handle('geo:reverse-geocode', ({ lat, lng } = {}) => partnerApi.reverseGeocode(lat, lng));
+
   // ── Printers ─────────────────────────────────────────────────────────
   handle('printers:list', () => printService.registry.snapshot());
   handle('printers:refresh', async () => {
