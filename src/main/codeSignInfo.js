@@ -13,9 +13,9 @@ const { execFile } = require('node:child_process');
 
 /** The .app folder that contains `execPath` (…/X.app/Contents/MacOS/X), or null. */
 function appBundlePath(execPath = process.execPath) {
-  const parts = path.resolve(execPath).split(path.sep);
+  const parts = path.posix.resolve(execPath).split("/");
   const i = parts.findLastIndex((p) => p.endsWith('.app'));
-  return i > 0 ? parts.slice(0, i + 1).join(path.sep) : null;
+  return i > 0 ? parts.slice(0, i + 1).join("/") : null;
 }
 
 /** Parses `codesign -dv --verbose=2` output (it is written to stderr). */
