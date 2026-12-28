@@ -193,6 +193,11 @@
             </div>
           </div>
 
+          <div class="section hidden" id="shop-qr-section">
+            <div class="section-head"><span class="section-title">Shops and QR posters</span></div>
+            <div class="card" id="shop-qr-list" aria-label="Your shops"></div>
+            <div class="section-foot">Put the poster up at the counter: customers scan it to order from that shop. The PDF opens in your PDF viewer, ready to print.</div>
+          </div>
           <form id="shop-form" class="content" style="gap:24px" autocomplete="off">
             <div class="section">
               <div class="section-head"><span class="section-title">Orders</span></div>
@@ -722,6 +727,14 @@
             </div>
           </div>
 
+          <div class="section hidden" id="device-shop-section">
+            <div class="section-head"><span class="section-title">This computer</span></div>
+            <div class="card">
+              <div class="row"><svg class="icon"><use href="#i-store"/></svg><div class="row-main"><div class="row-title"><label for="device-shop-select">This computer is at</label></div><div class="row-sub" id="device-shop-sub">Orders for this shop print here.</div></div>
+                <select class="select" style="width:auto;max-width:260px" id="device-shop-select"></select></div>
+            </div>
+            <div class="section-foot hidden" id="device-shop-hint"></div>
+          </div>
           <div class="section">
             <div class="section-head"><span class="section-title">Printers</span><button class="btn btn-plain" id="refresh-printers-btn"><svg class="icon icon-sm"><use href="#i-refresh"/></svg>Refresh</button></div>
             <div class="card" id="printers-list" aria-label="Printers"></div>

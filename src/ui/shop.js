@@ -451,8 +451,46 @@ function initShop() {
     $('total-orders').textContent = String(f.completedOrdersCount ?? 0);
   }
 
+  // ── Shops and QR posters ──────────────────────────────────────────
+  const qrList = $('shop-qr-list');
+  let qrShops = [];
+
+  async function loadShopQr() {
+    const res = await window.electronAPI.listShops();
+    if (!res.ok) return;
+    qrShops = res.shops;
+    $('shop-qr-section').classList.toggle('hidden', qrShops.length === 0);
+    qrList.innerHTML = qrShops
+      .map(
+        (sh) => `<div class="row shop-qr-row">
+          ${icon('store')}
+          <div class="row-main">
+            <div class="row-title">${esc(sh.name || 'Shop')}${sh.isActive === false ? ` ${pill('Inactive')}` : ''}</div>
+            <div class="row-sub">${sh.code ? `Code <span class="mono">${esc(sh.code)}</span>` : ''}${sh.address ? `${sh.code ? ' · ' : ''}${esc(sh.address)}` : ''}</div>
+          </div>
+          <div class="actions">
+            <button type="button" class="btn" data-poster="${esc(sh._id)}" data-size="a4" title="Download the QR poster (A4) and open it">${icon('download', 'icon-sm')}QR poster A4</button>
+            <button type="button" class="btn btn-plain" data-poster="${esc(sh._id)}" data-size="a5" title="Download the QR poster (A5) and open it">A5</button>
+          </div>
+        </div>`
+      )
+      .join('');
+  }
+
+  qrList.addEventListener('click', async (e) => {
+    const btn = e.target.closest('[data-poster]');
+    if (!btn) return;
+    const shop = qrShops.find((sh) => sh._id === btn.dataset.poster);
+    setBusy(btn, true);
+    const res = await window.electronAPI.openShopPoster(btn.dataset.poster, btn.dataset.size, shop?.code);
+    setBusy(btn, false);
+    if (res.ok) toast('Poster opened in your PDF viewer.');
+    else await ask({ title: 'Could not open the QR poster', message: res.error || 'Please try again.', cancel: null });
+  });
+
   async function load() {
     loadFinancials();
+    loadShopQr();
     if (dirty) return; // don't overwrite unsaved edits
     const { ok, data } = await window.electronAPI.api('GET', '/api/partner/profile');
     if (!ok || !data.partner) {

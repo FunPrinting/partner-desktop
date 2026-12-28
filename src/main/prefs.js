@@ -23,6 +23,9 @@ const DEFAULTS = {
   openAtLogin: false,
   keepRunningInTray: false, // closing the window keeps printing in the background
   developerMode: false, // show the system log panel
+  // The shop last chosen under "This computer is at" (a shop id, not a secret). Only shown
+  // when the server does not say; the server keeps the real assignment (PATCH /api/partner/devices/self).
+  deviceShopId: null,
 };
 
 const TYPES = {
@@ -30,6 +33,7 @@ const TYPES = {
   printers: (v) => v !== null && typeof v === 'object' && !Array.isArray(v) && JSON.stringify(v).length < 100_000,
   theme: (v) => v === 'system' || v === 'light' || v === 'dark',
   pageScaling: (v) => ['fit', 'shrink', 'none', 'fill'].includes(v),
+  deviceShopId: (v) => v === null || (typeof v === 'string' && /^[A-Za-z0-9_-]{1,100}$/.test(v)),
 };
 
 const events = new EventEmitter();

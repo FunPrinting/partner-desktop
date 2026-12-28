@@ -344,5 +344,57 @@ function initSettings({ getPrefs, setPrefs }) {
     window.location.reload();
   });
 
-  return { renderPrefs, loadPrinters };
+  // ── This computer is at (shop assignment) ──────────────────────────
+  const shopSelect = $('device-shop-select');
+  let deviceShopId = null;
+  let shopList = [];
+
+  function renderDeviceShop() {
+    const shops = activeShops(shopList);
+    $('device-shop-section').classList.toggle('hidden', shops.length === 0);
+    shopSelect.innerHTML =
+      `<option value="">All my shops</option>` +
+      shops.map((sh) => `<option value="${esc(sh._id)}">${esc(sh.name || sh.code || 'Shop')}${sh.code ? ` (${esc(sh.code)})` : ''}</option>`).join('');
+    shopSelect.value = shops.some((sh) => sh._id === deviceShopId) ? deviceShopId : '';
+    const hint = deviceShopHint(shopList, shopSelect.value);
+    $('device-shop-hint').textContent = hint;
+    $('device-shop-hint').classList.toggle('hidden', !hint);
+    const chosen = shops.find((sh) => sh._id === shopSelect.value);
+    $('device-shop-sub').textContent = chosen ? `Orders for ${chosen.name || 'this shop'} print here.` : 'Choose the shop this computer is in.';
+  }
+
+  /** The server's record of this computer's shop, if it reports one. */
+  async function serverDeviceShop() {
+    const { ok, data } = await window.electronAPI.api('GET', '/api/partner/devices');
+    if (!ok || !Array.isArray(data?.devices)) return undefined;
+    const me = data.devices.find((d) => d.deviceId === data.currentDeviceId);
+    return me && 'shopId' in me ? me.shopId || null : undefined;
+  }
+
+  async function loadShops() {
+    const res = await window.electronAPI.listShops();
+    if (!res.ok) return; // keep what is shown; the section stays hidden until shops load
+    shopList = res.shops;
+    const fromServer = await serverDeviceShop().catch(() => undefined);
+    deviceShopId = fromServer !== undefined ? fromServer : (await getPrefs()).deviceShopId || null;
+    renderDeviceShop();
+  }
+
+  shopSelect.addEventListener('change', async () => {
+    const next = shopSelect.value || null;
+    shopSelect.disabled = true;
+    const res = await window.electronAPI.setDeviceShop(next);
+    shopSelect.disabled = false;
+    if (!res.ok) {
+      renderDeviceShop(); // back to the saved choice
+      await ask({ title: 'Could not save the shop', message: res.error || 'Please try again.', cancel: null });
+      return;
+    }
+    deviceShopId = next;
+    setPrefs({ deviceShopId: next });
+    renderDeviceShop();
+    toast(next ? 'Saved. This computer prints that shop\'s orders.' : 'Saved. Orders from all your shops print here.');
+  });
+
+  return { renderPrefs, loadPrinters, loadShops };
 }
