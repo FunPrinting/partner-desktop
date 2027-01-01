@@ -44,3 +44,8 @@ test('no text says the customer QR scan settles or auto-completes payment', () =
     assert.doesNotMatch(s, /QR verification on pickup/i, f);
   }
 });
+test('printer errors (e.g. PRINTER_NETWORK_MISSING) are shown from status.message for set-up and found printers', () => {
+  const src = read('src/ui/settings.js');
+  assert.match(src, /offline \? p\.status\.message/);
+  assert.match(src, /!f\.reachable\s*\?\s*\(f\.status && f\.status\.message\)/);
+});

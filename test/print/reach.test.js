@@ -135,3 +135,14 @@ test('cups movePrinter keeps protocol, port and path and prefers the .local name
   await raw.movePrinter('Old', dev({ addresses: ['10.0.0.77'] }));
   assert.deepEqual(calls[1].slice(-2), ['-v', 'socket://10.0.0.77:9100']);
 });
+test('a printer whose network this computer is not on says how to fix it', async () => {
+  const { NETWORK_MISSING, NETWORK_MISSING_TEXT } = require('../../src/print/discovery/adapter');
+  const reach = createReach({ connect: async () => ({ state: 'missing', code: 'ETIMEDOUT' }) });
+  const reg = registryWith([{ id: 'n4', name: 'Epson', displayName: 'Epson', isDefault: true, uri: 'ipp://192.168.223.1/ipp/print', status: { online: true } }], reach);
+  await reg.refresh();
+  const [p] = reg.snapshot().printers;
+  assert.equal(p.status.online, false);
+  assert.equal(p.status.code, NETWORK_MISSING);
+  assert.equal(p.status.message, NETWORK_MISSING_TEXT);
+  assert.equal(reg.snapshot().networkBlocked, false);
+});

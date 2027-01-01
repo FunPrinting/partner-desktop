@@ -1,7 +1,8 @@
 'use strict';
 const net = require('node:net');
 const { adapters } = require('./browse');
-const { getAttributes } = require('./probe');
+const { getAttributes, tcpTry } = require('./probe');
+const { isVirtualName, withLocalFallback } = require('./adapter');
 
 /**
  * Fallback search for networks where printers' mDNS announcements never arrive (multicast
@@ -12,6 +13,10 @@ const { getAttributes } = require('./probe');
  * Only private networks are swept (10.x, 172.16-31.x, 192.168.x), at most 3 of them,
  * 64 connections at a time with a short time limit: about 2-3 seconds per network.
  * Returns records in the same shape as mDNS services, so merge.js treats both alike.
+ *
+ * Each network is swept from its own adapter (the connections bind to that adapter's
+ * address), so a VPN or a second network on an overlapping range cannot take the traffic.
+ * Where two adapters share a /24, the physical one (Wi-Fi, Ethernet) is used.
  */
 
 const PRIVATE = /^(10\.|192\.168\.|172\.(1[6-9]|2\d|3[01])\.)/;
@@ -19,7 +24,9 @@ const PRIVATE = /^(10\.|192\.168\.|172\.(1[6-9]|2\d|3[01])\.)/;
 function subnetsOf(interfaces) {
   const seen = new Set();
   const out = [];
-  for (const a of adapters(interfaces)) {
+  const list = adapters(interfaces);
+  const ordered = [...list].sort((a, b) => Number(isVirtualName(a.name)) - Number(isVirtualName(b.name)));
+  for (const a of ordered) {
     if (!PRIVATE.test(a.address)) continue;
     const prefix = a.address.split('.').slice(0, 3).join('.');
     if (seen.has(prefix)) continue;
@@ -29,19 +36,11 @@ function subnetsOf(interfaces) {
   return out.slice(0, 3);
 }
 
-function portOpen(host, port, timeoutMs) {
-  return new Promise((resolve) => {
-    const s = net.connect({ host, port });
-    const done = (v) => {
-      s.destroy();
-      resolve(v);
-    };
-    s.setTimeout(timeoutMs, () => done(false));
-    s.on('connect', () => done(true));
-    s.on('error', () => done(false));
-  });
+/** Is the port open, from `localAddress` (once more without it if binding fails)? */
+async function portOpen(host, port, timeoutMs, localAddress) {
+  const r = await withLocalFallback(localAddress, (from) => tcpTry(host, port, timeoutMs, from));
+  return r.ok;
 }
-
 async function pool(items, size, fn) {
   const results = [];
   let next = 0;
@@ -64,8 +63,8 @@ const IPP_PATHS = ['ipp/print', 'ipp/printer', 'printers/ipp', ''];
 async function sweep({ interfaces, connectMs = 350, concurrency = 64, open = portOpen, attributes = getAttributes } = {}) {
   const subnets = subnetsOf(interfaces);
   const hosts = [];
-  for (const { prefix, self } of subnets) for (let i = 1; i < 255; i++) if (`${prefix}.${i}` !== self) hosts.push(`${prefix}.${i}`);
-  const answered = (await pool(hosts, concurrency, async (h) => ((await open(h, 631, connectMs)) ? h : null))).filter(Boolean);
+  for (const { prefix, self } of subnets) for (let i = 1; i < 255; i++) if (`${prefix}.${i}` !== self) hosts.push({ host: `${prefix}.${i}`, from: self });
+  const answered = (await pool(hosts, concurrency, async ({ host, from }) => ((await open(host, 631, connectMs, from)) ? host : null))).filter(Boolean);
   const records = [];
   for (const host of answered) {
     // Many printers only talk encrypted IPP on port 631 (plain requests get HTTP 426 Upgrade

@@ -6,6 +6,7 @@ const ipp = require('../ipp');
 const { capabilitiesFrom, printerFrom } = require('../engines/cupsEngine');
 const { ippUrl } = require('./merge');
 const { isPrivateHost, connectPinned, CertChangedError } = require('./trust');
+const adapter = require('./adapter');
 
 /**
  * Asks a printer on the network about itself, the same way CUPS does for a set-up queue:
@@ -39,8 +40,12 @@ const REQUESTED = [
  * ipps:// goes over TLS 1.2+ with the printer's certificate pinned (see trust.js):
  * `pin` is the saved fingerprint, and `onFingerprint(fp)` receives the one seen, so the
  * caller can save it. A changed certificate rejects with code CERT_CHANGED.
+ *
+ * Connections leave through the adapter on the printer's network (adapter.js). A private
+ * printer with no adapter on its network that does not answer rejects with code
+ * PRINTER_NETWORK_MISSING.
  */
-async function getAttributes(url, { timeoutMs = 4000, request, pin, onFingerprint } = {}) {
+async function getAttributes(url, { timeoutMs = 4000, request, pin, onFingerprint, route = adapter.route } = {}) {
   const u = new URL(url.replace(/^ipp/, 'http'));
   const secure = url.startsWith('ipps:');
   const port = Number(u.port) || 631;
@@ -60,7 +65,7 @@ async function getAttributes(url, { timeoutMs = 4000, request, pin, onFingerprin
   };
   if (secure) {
     // Connect first and check the certificate; the request then reuses that connection
-    const { socket, fingerprint } = await connectPinned({ host, port, pin, timeoutMs });
+    const { socket, fingerprint } = await connectPinned({ host, port, pin, timeoutMs, route });
     if (onFingerprint) onFingerprint(fingerprint);
     // Build the request manually over the TLS socket
     return new Promise((resolve, reject) => {
@@ -110,40 +115,54 @@ async function getAttributes(url, { timeoutMs = 4000, request, pin, onFingerprin
     });
   }
   const send = request || ((opts, cb) => http.request(opts, cb));
-  return new Promise((resolve, reject) => {
-    const req = send(options, (res) => {
-      const chunks = [];
-      res.on('data', (c) => chunks.push(c));
-      res.on('end', () => {
-        if (res.statusCode !== 200) return reject(Object.assign(new Error(`The printer answered HTTP ${res.statusCode}`), { http: res.statusCode }));
-        try {
-          const out = ipp.decode(Buffer.concat(chunks));
-          if (out.statusCode > 0xff) return reject(Object.assign(new Error(`The printer refused (0x${out.statusCode.toString(16)})`), { ipp: out.statusCode }));
-          resolve(out.groups.find((g) => g.name === 'printer')?.attrs || {});
-        } catch (err) {
-          reject(err);
-        }
+  const once = (localAddress, where) =>
+    new Promise((resolve, reject) => {
+      const req = send({ ...options, ...adapter.connectOptions(host, where, localAddress) }, (res) => {
+        const chunks = [];
+        res.on('data', (c) => chunks.push(c));
+        res.on('end', () => {
+          if (res.statusCode !== 200) return reject(Object.assign(new Error(`The printer answered HTTP ${res.statusCode}`), { http: res.statusCode }));
+          try {
+            const out = ipp.decode(Buffer.concat(chunks));
+            if (out.statusCode > 0xff) return reject(Object.assign(new Error(`The printer refused (0x${out.statusCode.toString(16)})`), { ipp: out.statusCode }));
+            resolve(out.groups.find((g) => g.name === 'printer')?.attrs || {});
+          } catch (err) {
+            reject(err);
+          }
+        });
       });
+      req.on('timeout', () => req.destroy(Object.assign(new Error('The printer did not answer in time'), { code: 'ETIMEDOUT' })));
+      req.on('error', reject);
+      req.end(body);
     });
-    req.on('timeout', () => req.destroy(new Error('The printer did not answer in time')));
-    req.on('error', reject);
-    req.end(body);
-  });
+  const where = await route(host);
+  try {
+    return await adapter.withLocalFallback(where.localAddress, (localAddress) => once(localAddress, where));
+  } catch (err) {
+    if (adapter.isNetworkMissing(where, err.code)) throw adapter.networkMissingError(err);
+    throw err;
+  }
 }
-
-function tcpOpen(host, port, timeoutMs = 2000) {
+/** { ok, code } for one TCP connection, bound to `localAddress` when given. */
+function tcpTry(host, port, timeoutMs, localAddress, connect = (o) => net.connect(o)) {
   return new Promise((resolve) => {
-    const s = net.connect({ host, port });
-    const done = (v) => {
+    const s = connect({ host, port, ...(localAddress ? { localAddress } : {}) });
+    const done = (ok, code) => {
       s.destroy();
-      resolve(v);
+      resolve({ ok, code });
     };
-    s.setTimeout(timeoutMs, () => done(false));
+    s.setTimeout(timeoutMs, () => done(false, 'ETIMEDOUT'));
     s.on('connect', () => done(true));
-    s.on('error', () => done(false));
+    s.on('error', (err) => done(false, err.code || 'ERROR'));
   });
 }
-
+/** Is the port open? Through the adapter on the printer's network, once more without it if binding fails. */
+async function tcpOpen(host, port, timeoutMs = 2000, { route = adapter.route, connect } = {}) {
+  const where = await route(host);
+  const target = where.localAddress && where.address ? where.address : host;
+  const r = await adapter.withLocalFallback(where.localAddress, (localAddress) => tcpTry(localAddress ? target : host, port, timeoutMs, localAddress, connect));
+  return r.ok;
+}
 const OFFLINE = { online: false, state: 'unknown', reasons: [], message: 'The printer does not answer. Check it is on and on this Wi-Fi.' };
 
 /**
@@ -168,6 +187,7 @@ async function probeDevice(device, { timeoutMs = 4000, get = getAttributes, tcp 
     if (where) targets.push(`ipp://${net.isIPv6(where) ? `[${where}]` : where}:${p.port}/${p.rp}`);
   }
   let lastError;
+  let lastCode;
   let fingerprint;
   for (const url of targets) {
     try {
@@ -207,6 +227,7 @@ async function probeDevice(device, { timeoutMs = 4000, get = getAttributes, tcp 
         };
       }
       lastError = err.message;
+      lastCode = err.code;
     }
   }
   // Not an IPP printer (or not answering): is the raw port or LPD port open?
@@ -222,7 +243,9 @@ async function probeDevice(device, { timeoutMs = 4000, get = getAttributes, tcp 
       status: { online: true, state: 'unknown', reasons: [], message: undefined },
     };
   }
-  return { reachable: false, estimated: !targets.length, security: secureOnly ? 'encrypted' : 'error', caps: null, status: OFFLINE, error: lastError };
+  // Every try failed because this computer has no adapter on the printer's network
+  const status = lastCode === adapter.NETWORK_MISSING ? { ...OFFLINE, message: adapter.NETWORK_MISSING_TEXT, code: adapter.NETWORK_MISSING } : OFFLINE;
+  return { reachable: false, estimated: !targets.length, security: secureOnly ? 'encrypted' : 'error', caps: null, status, error: lastError, ...(status.code ? { code: status.code } : {}) };
 }
 
-module.exports = { probeDevice, getAttributes, isPrivateHost, tcpOpen };
+module.exports = { probeDevice, getAttributes, isPrivateHost, tcpOpen, tcpTry };
