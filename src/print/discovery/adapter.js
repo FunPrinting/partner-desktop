@@ -124,4 +124,129 @@ function pickLocalAddress(interfaces = os.networkInterfaces(), printerIp, { plat
   if (linkLocal && target.scope === undefined && candidates.length > 1 && candidates[1].virtual === candidates[0].virtual) return null;
   return candidates[0].local;
 }
-module.exports = { pickLocalAddress, isPrivateIp, isVirtualName, parseIp };
+/** A cheap fingerprint of the adapters: changes when one joins, leaves or gets a new address. */
+function signatureOf(interfaces) {
+  return Object.entries(interfaces || {})
+    .map(([name, list]) => `${name}=${(list || []).map((i) => `${i.address}/${i.cidr || i.netmask || ''}`).join(',')}`)
+    .sort()
+    .join(';');
+}
+/**
+ * Where to connect for a printer host, picked once per host and cached. The cache is
+ * dropped when the adapters change (signature) and entries expire after `ttlMs`.
+ *
+ * route(host) -> { address, localAddress, family, privateTarget }
+ *   address       the IP the rule matched (host itself when it is an IP; undefined when a
+ *                 name does not resolve)
+ *   localAddress  the local address to bind, or undefined (the OS decides)
+ *   family        4 | 6 of `address`, so a name is looked up in the same family as localAddress
+ *   privateTarget the printer address is on a local network
+ */
+function createRoute({ interfaces = () => os.networkInterfaces(), lookup = require('node:dns').lookup, now = Date.now, ttlMs = 30_000, platform = process.platform } = {}) {
+  const cache = new Map();
+  let signature = null;
+  async function resolve(host) {
+    const bare = String(host).replace(/^\[|\]$/g, '');
+    if (parseIp(bare)) return [bare];
+    try {
+      const list = await new Promise((ok, fail) => lookup(bare, { all: true }, (err, all) => (err ? fail(err) : ok(all))));
+      return list.map((a) => a.address).sort((a, b) => Number(net.isIPv6(a)) - Number(net.isIPv6(b)));
+    } catch {
+      return [];
+    }
+  }
+  async function route(host) {
+    const ifs = interfaces();
+    const sig = signatureOf(ifs);
+    if (sig !== signature) {
+      cache.clear();
+      signature = sig;
+    }
+    const key = String(host).toLowerCase();
+    const hit = cache.get(key);
+    if (hit && now() - hit.at < ttlMs) return hit.value;
+    const addresses = await resolve(host);
+    // The first address (IPv4 first) that is on one of our networks, else the first one
+    let value = null;
+    for (const address of addresses) {
+      const localAddress = pickLocalAddress(ifs, address, { platform });
+      if (localAddress) {
+        value = { address, localAddress, family: net.isIPv6(address.split('%')[0]) ? 6 : 4, privateTarget: true };
+        break;
+      }
+    }
+    if (!value) {
+      const address = addresses[0];
+      value = { address, localAddress: undefined, family: address && net.isIPv6(address.split('%')[0]) ? 6 : address ? 4 : undefined, privateTarget: Boolean(address && isPrivateIp(address)) };
+    }
+    if (addresses.length) cache.set(key, { at: now(), value }); // unresolved names are asked again next time
+    return value;
+  }
+  route.clear = () => cache.clear();
+  return route;
+}
+/** The bound local address is no longer usable (adapter gone, address changed, wrong family). */
+const RETRY_CODES = new Set(['EADDRNOTAVAIL', 'EINVAL']);
+/** Failures that mean "nothing on this network answered" (not a refusal or a protocol error). */
+const UNREACHED_CODES = new Set(['ETIMEDOUT', 'EHOSTUNREACH', 'ENETUNREACH', 'EHOSTDOWN', 'ENETDOWN', 'EADDRNOTAVAIL']);
+const NETWORK_MISSING = 'PRINTER_NETWORK_MISSING';
+const NETWORK_MISSING_TEXT = "This computer isn't on the printer's network. Connect to the printer's Wi-Fi (DIRECT-…) or the shop network.";
+/**
+ * Runs `attempt(localAddress)`; if binding to that address fails (EADDRNOTAVAIL / EINVAL),
+ * runs it once more without one. `attempt` may reject, or resolve { ok, code } (TCP checks).
+ */
+async function withLocalFallback(localAddress, attempt) {
+  try {
+    const out = await attempt(localAddress);
+    if (localAddress && out && out.ok === false && RETRY_CODES.has(out.code)) return attempt(undefined);
+    return out;
+  } catch (err) {
+    if (localAddress && RETRY_CODES.has(err && err.code)) return attempt(undefined);
+    throw err;
+  }
+}
+/** A private printer, no adapter on its network, and it did not answer: say so plainly. */
+function isNetworkMissing(where, code) {
+  return Boolean(where && where.privateTarget && !where.localAddress && UNREACHED_CODES.has(code));
+}
+/**
+ * Extra options for net / tls / http connections to `host`: the local address to bind and,
+ * for a host name, a lookup that answers with the address the rule matched (so the name is
+ * not resolved again to an address on another network). Host header and TLS name stay the
+ * host name.
+ */
+function connectOptions(host, where, localAddress) {
+  const out = {};
+  if (localAddress) out.localAddress = localAddress;
+  const bare = String(host).replace(/^\[|\]$/g, '');
+  if (localAddress && where && where.address && !parseIp(bare)) {
+    const { address, family } = where;
+    out.lookup = (name, opts, cb) => {
+      const callback = typeof opts === 'function' ? opts : cb;
+      if (opts && opts.all) callback(null, [{ address, family }]);
+      else callback(null, address, family);
+    };
+  }
+  return out;
+}
+function networkMissingError(cause) {
+  return Object.assign(new Error(NETWORK_MISSING_TEXT), { code: NETWORK_MISSING, cause });
+}
+/** Shared by every printer connection in the app. */
+const route = createRoute();
+module.exports = {
+  pickLocalAddress,
+  isPrivateIp,
+  isVirtualName,
+  parseIp,
+  signatureOf,
+  createRoute,
+  route,
+  withLocalFallback,
+  connectOptions,
+  isNetworkMissing,
+  networkMissingError,
+  RETRY_CODES,
+  NETWORK_MISSING,
+  NETWORK_MISSING_TEXT,
+};

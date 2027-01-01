@@ -96,11 +96,16 @@ const ok = (code) => code >= 0 && code <= 0xff;
 /**
  * Sends one request to the local CUPS server. `socketPath` is used when CUPS doesn't
  * listen on TCP (some Linux setups); otherwise localhost:631.
+ *
+ * A request to a printer or print server on the network (host not this computer) leaves
+ * through the adapter on that host's network (discovery/adapter.js), once more without it
+ * if binding fails. Requests to the local CUPS server are unchanged.
  */
-function request(body, { path = '/', host = 'localhost', port = 631, socketPath, timeoutMs = 5000 } = {}) {
+const LOCAL_HOSTS = new Set(['localhost', '127.0.0.1', '::1', '[::1]']);
+function send(body, { path, host, port, socketPath, timeoutMs, extra = {}, transport = http }) {
   return new Promise((resolve, reject) => {
-    const req = http.request(
-      { method: 'POST', host, port, socketPath, path, headers: { 'Content-Type': 'application/ipp', 'Content-Length': body.length }, timeout: timeoutMs },
+    const req = transport.request(
+      { method: 'POST', host, port, socketPath, path, headers: { 'Content-Type': 'application/ipp', 'Content-Length': body.length }, timeout: timeoutMs, ...extra },
       (res) => {
         const chunks = [];
         res.on('data', (c) => chunks.push(c));
@@ -114,12 +119,23 @@ function request(body, { path = '/', host = 'localhost', port = 631, socketPath,
         });
       }
     );
-    req.on('timeout', () => req.destroy(new Error('CUPS did not answer in time')));
+    req.on('timeout', () => req.destroy(Object.assign(new Error('CUPS did not answer in time'), { code: 'ETIMEDOUT' })));
     req.on('error', reject);
     req.end(body);
   });
 }
-
+async function request(body, { path = '/', host = 'localhost', port = 631, socketPath, timeoutMs = 5000, route, transport } = {}) {
+  const base = { path, host, port, socketPath, timeoutMs, transport };
+  if (socketPath || LOCAL_HOSTS.has(String(host).toLowerCase())) return send(body, base);
+  const adapter = require('./discovery/adapter');
+  const where = await (route || adapter.route)(host);
+  try {
+    return await adapter.withLocalFallback(where.localAddress, (localAddress) => send(body, { ...base, extra: adapter.connectOptions(host, where, localAddress) }));
+  } catch (err) {
+    if (adapter.isNetworkMissing(where, err.code)) throw adapter.networkMissingError(err);
+    throw err;
+  }
+}
 let seq = 0;
 const nextId = () => (seq = (seq % 0x7fffffff) + 1);
 const printerUri = (name) => `ipp://localhost/printers/${encodeURIComponent(name)}`;

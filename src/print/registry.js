@@ -105,7 +105,7 @@ function createRegistry({ engine, store, intervalMs = 15_000, capsTtlMs = 10 * 6
           const answer = await reach(p).catch(() => null);
           if (answer && answer.blocked) blocked = true;
           const printedRecently = now() - (lastPrinted.get(p.name) || 0) < PRINTED_PROVES_ON_MS;
-          if (answer && answer.reachable === false && !printedRecently) p.status = { ...(p.status || {}), online: false, state: 'unreachable', message: answer.message };
+          if (answer && answer.reachable === false && !printedRecently) p.status = { ...(p.status || {}), online: false, state: 'unreachable', message: answer.message, ...(answer.code === 'PRINTER_NETWORK_MISSING' ? { code: answer.code } : {}) };
         })
       );
       networkBlocked = blocked;

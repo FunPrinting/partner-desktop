@@ -1,6 +1,7 @@
 'use strict';
 const net = require('node:net');
 const tls = require('node:tls');
+const adapter = require('./adapter');
 
 /**
  * How the app trusts a printer's encrypted (IPPS) connection.
@@ -50,37 +51,50 @@ class CertChangedError extends Error {
  * @param {number} o.port
  * @param {string} [o.pin]   fingerprint saved for this printer (hex, any case or colons)
  * @param {number} [o.timeoutMs]
+ * @param {function} [o.route]    adapter.route (tests)
+ * @param {function} [o.connect]  tls.connect (tests)
  */
-function connectPinned({ host, port, pin, timeoutMs = 4000 }) {
+function connectPinned({ host, port, pin, timeoutMs = 4000, route = adapter.route, connect = (o) => tls.connect(o) }) {
   const bare = String(host).replace(/^\[|\]$/g, '');
   const local = isPrivateHost(bare);
-  return new Promise((resolve, reject) => {
-    const socket = tls.connect({
-      host: bare,
-      port,
-      minVersion: MIN_TLS,
-      servername: net.isIP(bare) ? undefined : bare,
-      // Local printers: the pinned fingerprint replaces the certificate authority check
-      rejectUnauthorized: !local,
+  const once = (localAddress, where) =>
+    new Promise((resolve, reject) => {
+      const socket = connect({
+        host: bare,
+        port,
+        minVersion: MIN_TLS,
+        servername: net.isIP(bare) ? undefined : bare,
+        // Local printers: the pinned fingerprint replaces the certificate authority check
+        rejectUnauthorized: !local,
+        // Out of the adapter on the printer's network (see adapter.js)
+        ...adapter.connectOptions(bare, where, localAddress),
+      });
+      const fail = (err) => {
+        clearTimeout(timer);
+        socket.destroy();
+        reject(err);
+      };
+      const timer = setTimeout(() => fail(Object.assign(new Error('The printer did not answer in time'), { code: 'ETIMEDOUT' })), timeoutMs);
+      socket.once('error', fail);
+      socket.once('secureConnect', () => {
+        clearTimeout(timer);
+        socket.removeListener('error', fail);
+        const fingerprint = normalise(socket.getPeerCertificate()?.fingerprint256);
+        if (!fingerprint) return fail(Object.assign(new Error('The printer sent no certificate'), { code: 'CERT_MISSING' }));
+        if (pin && normalise(pin) !== fingerprint) return fail(new CertChangedError(normalise(pin), fingerprint));
+        resolve({ socket, fingerprint });
+      });
     });
-    const fail = (err) => {
-      clearTimeout(timer);
-      socket.destroy();
-      reject(err);
-    };
-    const timer = setTimeout(() => fail(Object.assign(new Error('The printer did not answer in time'), { code: 'ETIMEDOUT' })), timeoutMs);
-    socket.once('error', fail);
-    socket.once('secureConnect', () => {
-      clearTimeout(timer);
-      socket.removeListener('error', fail);
-      const fingerprint = normalise(socket.getPeerCertificate()?.fingerprint256);
-      if (!fingerprint) return fail(Object.assign(new Error('The printer sent no certificate'), { code: 'CERT_MISSING' }));
-      if (pin && normalise(pin) !== fingerprint) return fail(new CertChangedError(normalise(pin), fingerprint));
-      resolve({ socket, fingerprint });
-    });
-  });
+  return (async () => {
+    const where = await route(bare);
+    try {
+      return await adapter.withLocalFallback(where.localAddress, (localAddress) => once(localAddress, where));
+    } catch (err) {
+      if (adapter.isNetworkMissing(where, err.code)) throw adapter.networkMissingError(err);
+      throw err;
+    }
+  })();
 }
-
 /** Short form for the screen: first 8 bytes, "AB:CD:...". */
 function shortFingerprint(fp) {
   return normalise(fp).slice(0, 16).toUpperCase().replace(/(..)(?!$)/g, '$1:');

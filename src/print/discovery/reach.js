@@ -2,6 +2,7 @@
 const dns = require('node:dns');
 const net = require('node:net');
 const { endpointOf, whereIs } = require('./match');
+const adapter = require('./adapter');
 
 /**
  * Is a network printer answering? The OS keeps showing "Ready" for a queue whose printer
@@ -24,10 +25,10 @@ function targetsFor(printer) {
 }
 
 /** { ok, code?, ms } for one TCP connection attempt. */
-function tryOne(address, port, timeoutMs, now = Date.now) {
+function tryOne(address, port, timeoutMs, { localAddress, now = Date.now, connect = (o) => net.connect(o) } = {}) {
   return new Promise((resolve) => {
     const started = now();
-    const s = net.connect({ host: address, port });
+    const s = connect({ host: address, port, ...(localAddress ? { localAddress } : {}) });
     const done = (ok, code) => {
       s.destroy();
       resolve({ ok, code, ms: now() - started });
@@ -47,11 +48,13 @@ const BLOCK_CODES = new Set(['EHOSTUNREACH', 'ENETUNREACH', 'EACCES', 'EPERM', '
 const BLOCKED_WITHIN_MS = 100;
 
 /**
- * { state: 'open' | 'closed' | 'blocked' | 'unresolved', code?, ms? }. A name can resolve
- * to several addresses (IPv4, IPv6, link-local): every one is tried, IPv4 first, and one
- * open port is enough.
+ * { state: 'open' | 'closed' | 'blocked' | 'missing' | 'unresolved', code?, ms? }. A name
+ * can resolve to several addresses (IPv4, IPv6, link-local): every one is tried, IPv4
+ * first, and one open port is enough. Each connection leaves through the adapter on that
+ * address's network (adapter.js), once more without it if binding fails. 'missing': every
+ * address is private, no adapter is on its network, and nothing answered.
  */
-async function connectState(host, port, timeoutMs, lookup = dns.lookup) {
+async function connectState(host, port, timeoutMs, lookup = dns.lookup, { route = adapter.route, connect } = {}) {
   let addresses;
   if (net.isIP(host)) addresses = [host];
   else {
@@ -63,11 +66,15 @@ async function connectState(host, port, timeoutMs, lookup = dns.lookup) {
     }
   }
   const tries = [];
+  let missing = true;
   for (const address of addresses.slice(0, 4)) {
-    const t = await tryOne(address, port, timeoutMs);
+    const where = await route(address);
+    const t = await adapter.withLocalFallback(where.localAddress, (localAddress) => tryOne(address, port, timeoutMs, { localAddress, connect }));
     if (t.ok) return { state: 'open', ms: t.ms };
+    if (!adapter.isNetworkMissing(where, t.code)) missing = false;
     tries.push(t);
   }
+  if (tries.length && missing) return { state: 'missing', code: tries.map((t) => t.code).join(','), ms: Math.max(0, ...tries.map((t) => t.ms)) };
   const blocked = tries.length && tries.every((t) => BLOCK_CODES.has(t.code) && t.ms < BLOCKED_WITHIN_MS);
   return { state: blocked ? 'blocked' : 'closed', code: tries.map((t) => t.code).join(','), ms: Math.max(0, ...tries.map((t) => t.ms)) };
 }
@@ -88,6 +95,7 @@ function createReach({ timeoutMs = 1500, connect = connectState, log = () => {} 
     if (!t) return null;
     let unresolved = false;
     let blocked = false;
+    let missing = 0;
     const codes = [];
     for (const port of t.ports) {
       const r = await connect(t.host, port, timeoutMs);
@@ -98,7 +106,13 @@ function createReach({ timeoutMs = 1500, connect = connectState, log = () => {} 
       }
       if (state === 'unresolved') unresolved = true;
       if (state === 'blocked') blocked = true;
+      if (state === 'missing') missing += 1;
       if (r && r.code) codes.push(`${port}:${r.code}`);
+    }
+    // Not on the printer's network at all: connecting to its Wi-Fi fixes it, not the printer
+    if (missing === t.ports.length) {
+      note(printer, 'not on the printer network', codes.join(' '));
+      return { reachable: false, code: adapter.NETWORK_MISSING, detail: codes.join(' '), message: adapter.NETWORK_MISSING_TEXT };
     }
     if (blocked) {
       note(printer, 'blocked by the system', codes.join(' '));
@@ -113,4 +127,4 @@ function createReach({ timeoutMs = 1500, connect = connectState, log = () => {} 
   };
 }
 
-module.exports = { createReach, targetsFor, connectState, BLOCK_CODES };
+module.exports = { createReach, targetsFor, connectState, tryOne, BLOCK_CODES };
